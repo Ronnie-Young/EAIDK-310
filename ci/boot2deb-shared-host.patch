@@ -1,0 +1,40 @@
+SPDX-License-Identifier: GPL-3.0-or-later
+Subject: [EAIDK-310] Use Trixie for the ARM64 cross and packaging roots
+
+Based on gregordinary/boot2deb 5adf3a18fca019251e6ed19de39f21b66c5ba7d0.
+The image distribution remains independent of the two build-host roots.
+
+--- a/crates/core/src/resolve.rs
++++ b/crates/core/src/resolve.rs
+@@ -63,6 +63,20 @@
+         }
+     };
+     let suite = resolved.packaging_suite;
++    // EAIDK-310 uses one ARM64 host toolchain for both image families.
++    // Keep the image distro, target archive, keys, initramfs and package plan intact.
++    let (host_distro, packaging_suite) = if device_name == "eaidk-310" && suite == "resolute" {
++        let shared = resolve_archive(root, "trixie", hw.soc.arch)?;
++        (
++            shared.host_layer.resolve(&shared.host_name, "trixie"),
++            "trixie".to_owned(),
++        )
++    } else {
++        (
++            resolved.archive.host_layer.resolve(&resolved.archive.host_name, &suite),
++            suite.clone(),
++        )
++    };
+     let build = ResolvedBuild {
+         device: device_name.to_string(),
+         device_lineage: hw.lineage,
+@@ -74,8 +88,8 @@
+             .archive
+             .layer
+             .resolve(&resolved.archive.name, &suite),
+-        host_distro: (resolved.archive.host_layer).resolve(&resolved.archive.host_name, &suite),
+-        packaging_suite: suite,
++        host_distro,
++        packaging_suite,
+         layout: board.layout,
+         boot: board.boot,
+         kernel_dtb: hw.device.kernel_dtb,

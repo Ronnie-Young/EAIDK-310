@@ -33,13 +33,60 @@ on:
         required: true
         default: xz
         options: [xz, gz]
+      reuse_board:
+        description: "Allow reuse of matching kernel and U-Boot outputs from earlier runs"
+        type: boolean
+        required: false
+        default: true
 
 permissions:
   contents: read
 
+env:
+  KERNEL: ${{ inputs.kernel }}
+  JOBS: ${{ inputs.jobs }}
+  COMPRESSION: ${{ inputs.compression }}
+
 jobs:
+  board:
+    name: Shared Linux, DTB, modules and U-Boot
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 250
+    outputs:
+      digest: ${{ steps.seal.outputs.digest }}
+    env:
+      DISTRO: debian
+      EDITION: lite
+      IMAGE_SIZE: ${{ inputs.lite_size }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare the common toolchain and resolve both source locks
+        run: bash ci/build.sh prepare-board
+      - name: Reuse exact hardware build inputs across runs
+        if: inputs.reuse_board
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/eaidk-310/boot2deb/cache/artifacts
+          key: eaidk-arm64-v1-${{ inputs.kernel }}-${{ hashFiles('ci/**', 'board/devices/*.toml', 'hardware/linux/**', 'hardware/patches/**', 'hardware/u-boot/**', 'ubuntu/**/recipes/**', 'debian/**/recipes/**') }}
+      - name: Produce the shared Linux and bootloader packages
+        run: bash ci/build.sh board
+      - name: Confirm cache identities for all four recipes and seal the bundle
+        id: seal
+        run: bash ci/build.sh seal
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: board-${{ github.run_id }}
+          path: ${{ runner.temp }}/eaidk-board.tar
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5
+          overwrite: true
+
   build:
     name: ${{ matrix.distribution }} / ${{ matrix.edition }}
+    needs: board
     strategy:
       fail-fast: false
       max-parallel: 4
@@ -47,23 +94,24 @@ jobs:
         distribution: [ubuntu, debian]
         edition: [lite, desktop]
     runs-on: ubuntu-24.04-arm
-    timeout-minutes: 330
+    timeout-minutes: 120
     env:
       DISTRO: ${{ matrix.distribution }}
       EDITION: ${{ matrix.edition }}
-      KERNEL: ${{ inputs.kernel }}
       IMAGE_SIZE: ${{ matrix.edition == 'lite' && inputs.lite_size || inputs.desktop_size }}
-      JOBS: ${{ inputs.jobs }}
-      COMPRESSION: ${{ inputs.compression }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Validate parameters and prepare the ARM64 runner
-        run: bash ci/build.sh prepare
-      - name: Resolve board and distribution, then check host capabilities
-        run: bash ci/build.sh resolve
-      - name: Build U-Boot, kernel, DTB, root filesystem and microSD image
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: board-${{ github.run_id }}
+          path: ${{ runner.temp }}/shared
+      - name: Verify shared inputs and require both cache hits
+        env:
+          BOARD_DIGEST: ${{ needs.board.outputs.digest }}
+        run: bash ci/build.sh prepare-image
+      - name: Assemble root filesystem and microSD image from shared packages
         run: bash ci/build.sh image
       - name: Verify image and collect public files
         run: bash ci/build.sh verify
@@ -79,7 +127,7 @@ jobs:
 
   release:
     name: Publish all four images
-    needs: build
+    needs: [board, build]
     if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
     timeout-minutes: 40
@@ -100,6 +148,7 @@ jobs:
           COMPRESSION: ${{ inputs.compression }}
           LITE_SIZE: ${{ inputs.lite_size }}
           DESKTOP_SIZE: ${{ inputs.desktop_size }}
+          BOARD_DIGEST: ${{ needs.board.outputs.digest }}
         working-directory: out
         run: |
           set -euo pipefail
@@ -123,6 +172,8 @@ jobs:
           | Debian 13 | $LITE_SIZE | $DESKTOP_SIZE |
 
           Linux $KERNEL · U-Boot v2026.10 · $COMPRESSION · English / UTC
+
+          Shared board artifact SHA-256: $BOARD_DIGEST
 
           Experimental microSD images. All four passed offline image checks. Hardware testing is pending.
           Use Ethernet. At the local console, press Enter to set a new password for ubuntu or debian.

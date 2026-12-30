@@ -10,11 +10,6 @@ fi
 cd "$GITHUB_WORKSPACE"
 # shellcheck source=ci/upstream.env
 source ci/upstream.env
-case "$DISTRO" in
-    ubuntu) suite=resolute; version=26.04; title='Ubuntu 26.04 LTS' ;;
-    debian) suite=trixie; version=13; title='Debian 13' ;;
-    *) exit 2 ;;
-esac
 [[ "$KERNEL" =~ ^v7\.4(\.[1-9][0-9]{0,2})?$ ]] || { echo 'Expected v7.4 or v7.4.x'; exit 2; }
 [[ "$JOBS" =~ ^[234]$ && "$COMPRESSION" =~ ^(xz|gz)$ ]] || exit 2
 case "$EDITION" in
@@ -22,16 +17,24 @@ case "$EDITION" in
     desktop) [[ "$IMAGE_SIZE" =~ ^[456]G$ ]] || exit 2 ;;
     *) exit 2 ;;
 esac
-overlay="$GITHUB_WORKSPACE/$DISTRO/$version"
-recipe="eaidk-310/$suite"
-lock="$overlay/recipes/$recipe.lock"
 work="$RUNNER_TEMP/eaidk-310"
 builder="$work/boot2deb"
 tool="$work/bin/boot2deb"
 patches="$work/patches"
-artifacts="$builder/build/$recipe/artifacts"
-base="eaidk-310-$suite"
-stem="eaidk-310-$DISTRO-$version-$EDITION-arm64-linux-$KERNEL"
+target() {
+    case "$DISTRO" in
+        ubuntu) suite=resolute; version=26.04; title='Ubuntu 26.04 LTS' ;;
+        debian) suite=trixie; version=13; title='Debian 13' ;;
+        *) exit 2 ;;
+    esac
+    overlay="$GITHUB_WORKSPACE/$DISTRO/$version"
+    recipe="eaidk-310/$suite"
+    lock="$overlay/recipes/$recipe.lock"
+    artifacts="$builder/build/$recipe/artifacts"
+    base="eaidk-310-$suite"
+    stem="eaidk-310-$DISTRO-$version-$EDITION-arm64-linux-$KERNEL"
+}
+target
 export CARGO_BUILD_JOBS="$JOBS" GIT_TERMINAL_PROMPT=0
 export GIT_COMMITTER_NAME='EAIDK-310 image builder' GIT_COMMITTER_EMAIL='builder@localhost'
 
@@ -52,7 +55,7 @@ b2d() {
 prepare() {
     df -h "$RUNNER_TEMP"
     sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends build-essential git uidmap e2fsprogs xz-utils
+    sudo apt-get install -y --no-install-recommends git uidmap e2fsprogs xz-utils jq
     # The GitHub runner is a fresh VM. Allocate subordinate IDs only if missing.
     if ! grep -q "^$(id -un):" /etc/subuid; then
         first=$(awk -F: 'BEGIN {n=100000} $2+$3>n {n=$2+$3} END {print n}' /etc/subuid)
@@ -65,15 +68,31 @@ prepare() {
     mkdir -p "$work"
     fetch_revision gregordinary/boot2deb "$BUILDER_REV" "$builder"
     fetch_revision gregordinary/patches "$PATCHES_REV" "$patches"
+    git -C "$builder" apply --check "$GITHUB_WORKSPACE/ci/boot2deb-shared-host.patch"
+    git -C "$builder" apply "$GITHUB_WORKSPACE/ci/boot2deb-shared-host.patch"
     # Detect drift between the board reference in this repo and the locked sources.
     cmp "$builder/devices/eaidk-310/dts/rk3328-eaidk-310.dts" hardware/linux/rk3328-eaidk-310.dts
     cmp "$builder/fragments/soc/rk3328.config" hardware/linux/rk3328.config
     diff -r hardware/patches/rk3328 "$patches/rk3328"
     cmp "$patches/series/eaidk-310-loader.toml" hardware/patches/series/eaidk-310-loader.toml
     cmp "$patches/series/rk3328-fixes.toml" hardware/patches/series/rk3328-fixes.toml
-    rustup toolchain install stable --profile minimal
-    rustc +stable --version
-    cargo +stable install --locked --root "$work" --path "$builder/crates/cli"
+    if [[ "$1" == board ]]; then
+        sudo apt-get install -y --no-install-recommends build-essential
+        rustup toolchain install stable --profile minimal
+        rustc +stable --version
+        cargo +stable install --locked --root "$work" --path "$builder/crates/cli"
+    else
+        local bundle="$RUNNER_TEMP/shared/eaidk-board.tar"
+        [[ "$BOARD_DIGEST" =~ ^[0-9a-f]{64}$ ]]
+        printf '%s  %s\n' "$BOARD_DIGEST" "$bundle" | sha256sum --check -
+        tar -xf "$bundle" -C "$work" --no-same-owner
+        [[ "$(cat "$work/pins/revision")" == "$GITHUB_SHA" ]]
+        if [[ "$KERNEL" == v7.4 ]]; then
+            cmp "$work/pins/$suite.lock" "$lock"
+        else
+            cp "$work/pins/$suite.lock" "$lock"
+        fi
+    fi
     # Ubuntu 24.04 restricts user namespaces. Grant them to this builder only.
     if [[ -r /proc/sys/kernel/apparmor_restrict_unprivileged_userns ]] &&
        [[ $(cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns) == 1 ]]; then
@@ -84,10 +103,6 @@ prepare() {
 }
 
 resolve() {
-    if [[ "$KERNEL" != v7.4 ]]; then
-        # A point release must fit the pinned 7.4.y series. Only the runner's copy changes.
-        b2d update "$recipe" --kernel-ref "$KERNEL" --uboot-ref v2026.10 --patches-path "$patches"
-    fi
     grep -Fqx "ref = \"$KERNEL\"" "$lock"
     if [[ "$KERNEL" == v7.4 ]]; then
         grep -Fqx "commit = \"$KERNEL_REV\"" "$lock"
@@ -99,15 +114,86 @@ resolve() {
     b2d doctor "$recipe" --image-size "$IMAGE_SIZE"
 }
 
-image() {
+prepare_board() {
+    prepare board
+    mkdir -p "$work/pins"
+    printf '%s\n' "$GITHUB_SHA" > "$work/pins/revision"
+    for DISTRO in ubuntu debian; do
+        target
+        if [[ "$KERNEL" != v7.4 ]]; then
+            b2d update "$recipe" --kernel-ref "$KERNEL" --uboot-ref v2026.10 --patches-path "$patches"
+        fi
+        resolve
+        cp "$lock" "$work/pins/$suite.lock"
+    done
+    python3 - "$work/pins" <<'PY'
+import pathlib, sys, tomllib
+pins = pathlib.Path(sys.argv[1])
+def hardware(suite, distro):
+    data = tomllib.loads((pins / f"{suite}.lock").read_text())
+    fs = data.pop("rootfs")
+    if (fs["suite"], fs["distro"]) != (suite, distro):
+        sys.exit(f"Unexpected image suite or distro for {suite}")
+    return data
+if hardware("resolute", "ubuntu") != hardware("trixie", "debian"):
+    sys.exit("Divergent hardware inputs. No shared build is possible.")
+PY
+}
+
+board() {
     local mirror=https://github.com/torvalds/linux.git
     if [[ "$KERNEL" != v7.4 ]]; then
         mirror=https://github.com/gregkh/linux.git
     fi
+    b2d build "$recipe" --stage kernel --jobs "$JOBS" --kernel-src "$mirror" --patches-path "$patches"
+    b2d build "$recipe" --stage uboot --jobs "$JOBS" \
+        --uboot-src https://github.com/u-boot/u-boot.git --patches-path "$patches"
+}
+
+require_shared() {
+    local plan="$work/$DISTRO-$EDITION.json"
+    b2d --json why-rebuild "$recipe" --patches-path "$patches" > "$plan"
+    jq -c '.nodes[] | {node, artifact, keys}' "$plan"
+    jq -e '([.nodes[].node] | sort) == ["kernel","uboot"] and
+           all(.nodes[]; .artifact == "hit")' "$plan" >/dev/null || {
+        echo "Missing shared board inputs for $DISTRO / $EDITION, refusing a second compile" >&2
+        exit 1
+    }
+}
+
+seal() {
+    for DISTRO in debian ubuntu; do
+        for EDITION in lite desktop; do
+            target
+            require_shared
+        done
+    done
+    # Move only the executable, resolved locks and boot2deb's content-addressed
+    # outputs. No credentials, distro roots, working trees or runner state.
+    local bundle="$RUNNER_TEMP/eaidk-board.tar"
+    tar -cf "$bundle" -C "$work" bin/boot2deb pins boot2deb/cache/artifacts
+    local hash
+    hash=$(sha256sum "$bundle" | cut -d' ' -f1)
+    echo "digest=$hash" >> "$GITHUB_OUTPUT"
+    echo "Shared Linux and U-Boot bundle · SHA-256 $hash" >> "$GITHUB_STEP_SUMMARY"
+}
+
+image() {
+    # Full assembly keeps the normal upstream provenance and verify-image path.
+    # If a restore fails, there are no kernel or U-Boot source checkouts in this
+    # job. The local-only source paths deliberately cannot trigger a new clone.
     b2d build "$recipe" --jobs "$JOBS" --layout combined \
         --image-size "$IMAGE_SIZE" --compress "$COMPRESSION" \
-        --kernel-src "$mirror" --uboot-src https://github.com/u-boot/u-boot.git \
+        --kernel-src "$work/cache-only/linux" --uboot-src "$work/cache-only/u-boot" \
         --patches-path "$patches"
+    python3 - "$artifacts/$base.provenance.toml" <<'PY'
+import pathlib, sys, tomllib
+record = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())
+hits = {n["step"] for n in record.get("restored_nodes", []) if n["outcome"] == "restored"}
+if not {"kernel", "uboot"} <= hits:
+    sys.exit("The image did not restore both hardware packages")
+print("Verified complete restoration of Linux and U-Boot")
+PY
 }
 
 verify() {
@@ -146,8 +232,10 @@ verify() {
         "$title" "$EDITION" "$KERNEL" "$IMAGE_SIZE" "$COMPRESSION" "$JOBS" >> "$GITHUB_STEP_SUMMARY"
 }
 case "${1:-}" in
-    prepare) prepare ;;
-    resolve) resolve ;;
+    prepare-board) prepare_board ;;
+    board) board ;;
+    seal) seal ;;
+    prepare-image) prepare image; resolve; require_shared ;;
     image) image ;;
     verify) verify ;;
     *) exit 2 ;;

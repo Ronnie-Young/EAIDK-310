@@ -9,6 +9,8 @@
 | `hardware/linux/`、`hardware/boot2deb-board.md`、派生的版本锁 | gregordinary 的 [boot2deb · 5adf3a1](https://github.com/gregordinary/boot2deb/tree/5adf3a18fca019251e6ed19de39f21b66c5ba7d0)，保留[许可文本](hardware/LICENSES/boot2deb-GPL-3.0.txt)。Linux 板级 DTS 文件头提供 GPL-2.0+ 或 MIT 选择。锁基于上游 forky.lock，调整了发行版与说明 |
 | `hardware/patches/` 和 `hardware/u-boot/` | gregordinary 的 [patches · d916be8](https://github.com/gregordinary/patches/tree/d916be88f42f7c2e1fd1ce577c9257101a95072b/rk3328)。板级 U-Boot 文件由该补丁展开，保留原标识。按上游说明，内核补丁为 GPL-2.0-only，引导器补丁为 GPL-2.0-or-later，序列元数据见文件头。[GPLv2](hardware/LICENSES/GPL-2.0.txt) · [GPLv3](hardware/patches/LICENSES/GPL-3.0-or-later.txt) |
 
+[boot2deb 编译环境补丁](ci/boot2deb-shared-host.patch)是对上游构建器的修改，采用其 GPL-3.0-or-later 许可，仅在云端构建工作区应用。来源记录中的构建器因此可能显示 `dirty = true`。仓库保留原始提交号和完整补丁，便于追溯。
+
 第三方文档按目录选取，原文中指向其他板型或完整手册的相对链接可在上游仓库查看。未将本项目的许可附加到第三方组件上。
 
 ## 镜像内容

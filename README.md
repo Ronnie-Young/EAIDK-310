@@ -20,10 +20,28 @@
 
 1. 打开 [Actions · EAIDK-310](https://github.com/Ronnie-Young/EAIDK-310/actions/workflows/images.yml)，点击 **Run workflow**，选 `main`。推送、PR、打标签和定时任务都不会触发构建。
 2. 一次选定参数。默认使用 **Linux v7.4**、Lite 2G、Desktop 4G、每台运行器 4 个编译任务和 XZ 压缩。内核可填写已有的 `v7.4.x` 补丁版本，需与板级补丁兼容。Lite 大小可选 2G、3G、4G，Desktop 可选 4G、5G、6G。每台运行器并行数可选 2、3、4，压缩格式可选 XZ 或 Gzip。
-3. GitHub 托管的 ARM64 Linux 运行器编译 U-Boot、Linux 内核和设备树，使用所选发行版的二进制软件包组装根文件系统。较大的镜像占用更多临时空间。首次启动会尝试将根分区扩到卡的剩余空间。
+3. 公共任务在 GitHub 的 ARM64 运行器上准备引导程序和内核。默认勾选 `reuse_board`，允许跨 Run 复用与当前输入一致的组件。取消勾选可强制本轮全新编译一次，四份镜像仍会共用这一次的结果。随后四个任务并行组装各自的根文件系统。首次启动会尝试将根分区扩到卡的剩余空间。
 4. 四个任务互不取消。每个任务运行 `verify-image`，检查桌面组件是否符合所选版本，再做压缩完整性检查。四份镜像全部成功后，独立任务复核 SHA-256，向**本仓库**发布一个包含四份镜像的预发布 Release。非默认分支仅保留 Actions 临时产物，构建不全时不会发布。
 
 Release 附带整盘镜像、`SHA256SUMS`、源码锁 `.lock`、软件包清单 `.plan` 和来源记录 `.provenance.toml`。镜像使用本次运行时的发行版软件包，每次构建的包版本可能不同。只需刷入解压后的 `.img`。**不要把签名、校验或成功构建当作上板测试。**
+
+## 四份镜像怎样复用内核
+
+```mermaid
+flowchart LR
+  H["共享 ARM64 构建<br/>Linux · DTB · 模块 · U-Boot"] --> UL["Ubuntu Lite"]
+  H --> UD["Ubuntu Desktop"]
+  H --> DL["Debian Lite"]
+  H --> DD["Debian Desktop"]
+  UL --> R["核对四份镜像<br/>发布一个 Release"]
+  UD --> R
+  DL --> R
+  DD --> R
+```
+
+构建器将工具链和打包环境纳入缓存标识。[仓库补丁](ci/boot2deb-shared-host.patch)仅对本板的 Resolute 配方指定 Debian Trixie 作为编译及打包环境，使硬件包与 Debian 版一致。Ubuntu 根文件系统仍从 Ubuntu 获取软件包，使用自己的密钥、网络设置和 initramfs。桌面软件、用户账户和根文件系统不在共享包内。
+
+公共任务核对两个版本锁的硬件字段，运行 `--stage kernel` 和 `--stage uboot`，随后为四个组合逐一执行 `why-rebuild`。只有两项都命中时，才把编译结果与构建器封装成同一 Run 的中间产物。下游通过 SHA-256 核实来源，并再次确认缓存命中。若想复核最终镜像，可查看每份 `.provenance.toml` 里的 `restored_nodes`，其中 `kernel` 与 `uboot` 都应为 `restored`。
 
 ## 板级配置
 
