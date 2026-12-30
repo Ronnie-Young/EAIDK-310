@@ -32,7 +32,9 @@ sudo set-boot status
 
 ### 全新安装
 
-选择 `2 Clean Release`。从[本项目的同一次发布](https://github.com/Ronnie-Young/EAIDK-310/releases)下载一个原名 `.img.xz` 或 `.img.gz` 和 `SHA256SUMS`，放在同一目录，输入镜像的绝对路径。仅使用可信来源的配套文件。工具核对 SHA-256，解压并只读挂载原始系统，沿用下方的目标布局。新系统首次登录时自行设密码，当前账户、SSH 密钥和应用不会迁入。
+选择 `2 Clean Release`。从[本项目的同一次发布](https://github.com/Ronnie-Young/EAIDK-310/releases)下载一个原名 `.img.xz` 或 `.img.gz` 和 `SHA256SUMS`，放在同一目录，输入镜像的绝对路径。仅使用可信来源的配套文件。工具核对 SHA-256，解压并只读挂载原始系统，沿用下方的目标布局。当前账户、SSH 密钥和应用不会迁入。
+
+**迁移当前系统**保留已经修改过的密码。**全新安装**按所选 Release 的说明首次登录。新版可在可信隔离网络用 SSH 强制改密，Desktop 也可在图形界面改密，详见[开机与登录](first-boot.md#开机与登录)。
 
 解压默认使用镜像所在盘，至少要留出解压后整盘大小再加 256 MiB。空间不足时可指定另一块已挂载的存储，例如 `sudo install-system --scratch /mnt/work`。临时文件在退出时清理。不要用内存盘或打算覆盖的介质。预览全新安装也需要临时解压空间。
 

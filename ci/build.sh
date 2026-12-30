@@ -52,7 +52,11 @@ b2d() {
 prepare() {
     df -h "$RUNNER_TEMP"
     sudo apt-get update -qq
-    sudo apt-get install -y --no-install-recommends git uidmap e2fsprogs xz-utils jq
+    local -a runner_packages=(git uidmap e2fsprogs xz-utils jq)
+    if [[ $1 == image ]]; then
+        runner_packages+=(fdisk iproute2 openssh-client python3-pexpect)
+    fi
+    sudo apt-get install -y --no-install-recommends "${runner_packages[@]}"
     # The GitHub runner is a fresh VM. Allocate subordinate IDs only if missing.
     if ! grep -q "^$(id -un):" /etc/subuid; then
         first=$(awk -F: 'BEGIN {n=100000} $2+$3>n {n=$2+$3} END {print n}' /etc/subuid)
@@ -154,6 +158,12 @@ PY
 
 board() {
     local mirror=https://github.com/torvalds/linux.git
+    # A workflow cache prefix is only a candidate. Keep a single matching
+    # package pair so the kernel check never sees an outdated .config too.
+    if [[ -d $builder/cache/artifacts ]] && ! board_cache_matches; then
+        echo 'Hardware inputs changed or cache incomplete. Building a fresh pair.'
+        mv "$builder/cache/artifacts" "$work/unused-board-cache"
+    fi
     if [[ "$KERNEL" != v7.4 ]]; then
         mirror=https://github.com/gregkh/linux.git
     fi
@@ -163,12 +173,16 @@ board() {
         --uboot-src https://github.com/u-boot/u-boot.git --patches-path "$patches"
 }
 
-require_shared() {
+board_cache_matches() {
     local plan="$work/$DISTRO-$EDITION.json"
-    b2d --json why-rebuild "$recipe" --patches-path "$patches" > "$plan"
-    jq -c '.nodes[] | {node, artifact, keys}' "$plan"
+    b2d --json why-rebuild "$recipe" --patches-path "$patches" > "$plan" || return 1
+    jq -c '.nodes[] | {node, artifact, keys}' "$plan" || return 1
     jq -e '([.nodes[].node] | sort) == ["kernel","uboot"] and
-           all(.nodes[]; .artifact == "hit")' "$plan" >/dev/null || {
+           all(.nodes[]; .artifact == "hit")' "$plan" >/dev/null
+}
+
+require_shared() {
+    board_cache_matches || {
         echo "Missing shared board inputs for $DISTRO / $EDITION, refusing a second compile" >&2
         exit 1
     }
@@ -213,7 +227,7 @@ verify() {
     local manifest="$artifacts/$base.rootfs.uapi16"
     local file
     test -s "$manifest"
-    for file in usr/local/lib/eaidk-310/enroll.sh boot/extlinux/extlinux.conf rk3328-eaidk-310.dtb \
+    for file in etc/ssh/sshd_config.d/50-eaidk-310.conf boot/extlinux/extlinux.conf rk3328-eaidk-310.dtb \
         usr/local/bin/install-system usr/local/bin/set-boot usr/local/lib/eaidk-310/storage.py \
         usr/bin/rsync usr/bin/python3 usr/bin/unshare sbin/mkfs.fat boot/mk_extlinux \
         usr/lib/boot2deb/first-boot boot2deb-firstboot.service usr/sbin/boot2deb-install-to; do
@@ -231,13 +245,16 @@ verify() {
             exit 1
         fi
     done
-    local disk="$artifacts/$base.img.$COMPRESSION" bytes
+    python3 -IB tests/first-login.py "$DISTRO" "$artifacts/$base.provenance.toml"
+    # Test a disposable uncompressed copy. Only the original compressed file
+    # can enter out/. The private mount and network vanish on namespace exit.
+    local disk="$artifacts/$base.img.$COMPRESSION" bytes scratch
+    scratch=$(mktemp -d "$RUNNER_TEMP/eaidk-login.XXXXXXXX")
     case "$COMPRESSION" in
-        xz) bytes=$(xz -dc "$disk" | wc -c) ;;
-        gz) bytes=$(gzip -dc "$disk" | wc -c) ;;
+        xz) xz -dc "$disk" > "$scratch/test.img" ;;
+        gz) gzip -dc "$disk" > "$scratch/test.img" ;;
     esac
-    # Verify the fitted size against the actual decompressed stream without
-    # storing an extra copy of the disk image on the runner.
+    bytes=$(stat -c %s "$scratch/test.img")
     python3 - "$artifacts/$base.provenance.toml" "$bytes" <<'PY'
 import pathlib, sys, tomllib
 rule = tomllib.loads(pathlib.Path("board/base.toml").read_text())["image_size"]
@@ -249,6 +266,11 @@ if image["image_bytes"] != int(sys.argv[2]) or image["image_bytes"] <= 0:
 PY
     # Releases accept individual assets strictly smaller than 2 GiB.
     (( $(stat -c %s "$disk") < 2147483648 ))
+    mkdir "$scratch/root"
+    sudo unshare --mount --net --pid --fork --kill-child --mount-proc --propagation private \
+        bash tests/ssh-login.sh "$scratch" "$DISTRO" "$EDITION" "$(readlink /proc/self/ns/net)"
+    rm -f -- "$scratch/test.img"
+    rmdir "$scratch/root" "$scratch"
     mkdir out
     cp "$disk" "out/$stem.img.$COMPRESSION"
     cp "$artifacts/$base.provenance.toml" "out/$stem.provenance.toml"

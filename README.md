@@ -4,12 +4,25 @@
 
 **实验性适配。** 四份镜像均待实板验证。准备一张空闲的 TF 卡，先保留 eMMC。上游在相近配置上验证过以太网、HDMI 和 USB 输入。AP6255 的固件和板级校准文件尚未配齐，请勿依赖 Wi-Fi、蓝牙、音频或 USB 3.0 满速。
 
-| 系统与配置 | Lite 纯命令行 | Desktop 图形界面 | 本地用户 |
-| --- | --- | --- | --- |
-| [Ubuntu 26.04 LTS · Resolute](ubuntu/26.04/) | Ubuntu Lite | Ubuntu Xfce | `ubuntu` |
-| [Debian 13 stable · Trixie](debian/13/) | Debian Lite | Debian Xfce | `debian` |
+## 首次启动与默认账号密码
 
-四版默认英文、UTC、有线 DHCP 和 SSH。首次在串口或本地键盘上设密码。参考 [Raspberry Pi OS 的版本划分](https://www.raspberrypi.com/software/operating-systems/)，按用途分为两类。
+**无屏使用选 Lite，接网线即可通过 SSH 首次改密。** 请先核对 [Release](https://github.com/Ronnie-Young/EAIDK-310/releases) 说明。下表适用于标明 **First login over wired SSH** 的新镜像，Lite 和 Desktop 通用。**第 2、3 版没有公开初始密码**，详见[旧版说明](docs/first-boot.md#第-23-版旧镜像)。
+
+| 系统 | 用户名 | 初始密码 | SSH 命令，将 IP 换成实际地址 |
+| --- | --- | --- | --- |
+| [Ubuntu 26.04 LTS](ubuntu/26.04/) | `ubuntu` | `ubuntu` | `ssh -t ubuntu@IP` |
+| [Debian 13](debian/13/) | `debian` | `debian` | `ssh -t debian@IP` |
+
+1. **只在隔离、可信的局域网首次上电。** 初始密码是公开的，能访问 SSH 的人都可能先改密码。请勿提前开放公网访问或转发端口。
+2. 断电插入写好系统的 TF 卡，接好网线再上电。**若 eMMC 仍是原厂引导，按住 MASKROM，按下再松开 RESET，最后松开 MASKROM。** 每次重启都可能需要重复。直接插卡上电通常仍进原厂系统。进入本项目 U-Boot 后，默认先尝试 TF，再尝试 eMMC。
+3. 在路由器的 DHCP 租约中查找 `eaidk-310`，用上表命令连接。输入初始密码，看到 `Current password:` 时再输入一次初始密码，然后输入两次自己的新密码。输入密码时不显示字符。若连接断开，用新密码重新登录。`sudo` 也用新密码。
+4. Desktop 也可以在开机的 **LightDM 图形登录界面**选择用户，输入初始密码，按提示改密后进入 Xfce。SSH 和图形界面共用一个账户，从任一入口改过一次，另一边直接用新密码。
+
+找不到 IP、无法连接或需要确认启动介质时，见[无屏启动排查](docs/first-boot.md#无屏启动排查)。
+
+## 镜像选择
+
+四版默认英文、UTC、有线 DHCP 和 SSH。参考 [Raspberry Pi OS 的版本划分](https://www.raspberrypi.com/software/operating-systems/)，按用途分为两类。
 
 - [Lite](profiles/lite/) 只带命令行和基本工具，适用 1 GB 内存的开发板、SSH 和后台服务。
 - [Desktop](profiles/desktop/) 采用 Xfce + X11 和 LightDM，带 Xfce Terminal、Thunar、Mousepad 和 GNOME Web（Epiphany）。不配置自动登录，不预装办公套件。板上内存有限，建议少开浏览器标签。
@@ -32,8 +45,8 @@
 
 1. 打开 [Actions · EAIDK-310](https://github.com/Ronnie-Young/EAIDK-310/actions/workflows/images.yml)，点击 **Run workflow**，选 `main`。推送、PR、打标签和定时任务都不会触发构建。
 2. 默认使用 **Linux v7.4**、每台运行器 4 个编译任务和 XZ 压缩。内核可填写已有的 `v7.4.x` 补丁版本，需与板级补丁兼容。每台运行器并行数可选 2、3、4，压缩格式可选 XZ 或 Gzip。无需填写镜像容量。`trim_kernel` 默认关闭，勾选后四个版本共用[板级裁剪配置](board/fragments/device/eaidk-310.config)，限制到 4 核，默认 CMA 调为 128 MiB，关闭板上没有的 PCIe、原生 SATA、其他平台 GPU 和多种服务器控制器。保留 USB 存储和网卡、板载以太网、HDMI、Lima、音视频和内存管理。
-3. 公共任务在 GitHub 的 ARM64 运行器上准备引导程序和内核。默认勾选 `reuse_board`，允许跨 Run 复用与当前输入一致的组件。取消勾选可强制本轮全新编译一次，四份镜像仍会共用这一次的结果。随后四个任务并行组装各自的根文件系统。
-4. 四个任务互不取消。每个任务运行 `verify-image`，检查桌面组件是否符合所选版本，再做压缩完整性检查。四份镜像全部成功后，独立任务复核 SHA-256，向**本仓库**发布一个包含四份镜像的预发布 Release。非默认分支仅保留 Actions 临时产物，构建不全时不会发布。
+3. 公共任务在 GitHub 的 ARM64 运行器上准备引导程序和内核。默认勾选 `reuse_board`。若工作流校验代码变化，会尝试同一内核版本、同一裁剪选项的旧缓存。仅当 `boot2deb` 确认内核和 U-Boot 均匹配时才复用。取消勾选可强制本轮全新编译一次，四份镜像仍会共用这一次的结果。随后四个任务并行组装各自的根文件系统。
+4. 四个任务互不取消。每个任务运行 `verify-image`，检查版本、桌面组件和登录策略，并在解压副本的隔离回环网络中测试首次 SSH 强制改密和新密码重连。Desktop 还检查图形启动目标、LightDM 和 PAM 配置。实板网口、启动和图形交互仍需上板验证。四份镜像全部成功后，独立任务复核 SHA-256，向**本仓库**发布一个包含四份镜像的预发布 Release。非默认分支仅保留 Actions 临时产物，构建不全时不会发布。
 
 四个版本各自按实际内容计算整盘镜像大小。[共用配置](board/base.toml)使用 `fit+5%`，给 ext4 留出约 5% 的首启写入空间。发布说明列出各镜像解压后、扩容前的大小。首次启动会自动将根分区和文件系统扩展到当前 TF 卡或 eMMC 的剩余可用空间，详见[容量检查](docs/first-boot.md#自动扩容)。
 

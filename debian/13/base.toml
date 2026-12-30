@@ -1,0 +1,3 @@
+# Public first login: debian / debian. The shared policy requires a change.
+first_boot_password = "supplied"
+first_boot_password_hash = '$6$eaidk310debian$GTFkfnhZjHRF5K481AC1kIsCuN43cNRomfbYRYCAcra89P6xC1ZITIW40z3u5o675Nj8okLgwOqKoz2BCCoX6/'

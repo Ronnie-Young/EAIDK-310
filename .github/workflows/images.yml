@@ -57,6 +57,8 @@ jobs:
           persist-credentials: false
       - name: Check storage plans, safeguards and progress using synthetic devices
         run: python3 -IB tests/storage.py
+      - name: Check the public first-login policy for both distributions
+        run: python3 -IB tests/first-login.py
       - name: Prepare the common toolchain and resolve both source locks
         run: bash ci/build.sh prepare-board
       - name: Reuse exact hardware build inputs across runs
@@ -65,6 +67,10 @@ jobs:
         with:
           path: ${{ runner.temp }}/eaidk-310/boot2deb/cache/artifacts
           key: eaidk-arm64-v2-${{ inputs.kernel }}-${{ inputs.trim_kernel }}-${{ hashFiles('ci/**', 'board/devices/*.toml', 'board/fragments/**', 'hardware/linux/**', 'hardware/patches/**', 'hardware/u-boot/**', 'ubuntu/**/recipes/**', 'debian/**/recipes/**') }}
+          # A change to image verification also changes ci/**. Ask boot2deb
+          # to match both hardware signatures before using an earlier cache.
+          restore-keys: |
+            eaidk-arm64-v2-${{ inputs.kernel }}-${{ inputs.trim_kernel }}-
       - name: Produce the shared Linux and bootloader packages
         run: bash ci/build.sh board
       - name: Confirm cache identities for all four recipes and seal the bundle
@@ -107,7 +113,7 @@ jobs:
         run: bash ci/build.sh prepare-image
       - name: Assemble root filesystem and microSD image from shared packages
         run: bash ci/build.sh image
-      - name: Verify image and collect build records
+      - name: Verify image, first SSH password change and reconnect in isolation
         run: bash ci/build.sh verify
       - name: Check built-in set-memory and its boot service
         run: bash tests/memory-manager.sh "$RUNNER_TEMP/eaidk-310/boot2deb/build/eaidk-310/"*/artifacts/*.rootfs.uapi16
@@ -182,8 +188,20 @@ jobs:
           Shared board artifact SHA-256: $BOARD_DIGEST
 
           Experimental microSD images. All four passed offline image checks. Hardware testing is pending.
-          Use Ethernet. At the local console, press Enter to set a new password for ubuntu or debian.
-          Start with a microSD card. See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
+
+          **First login over wired SSH or Desktop (LightDM)**
+
+          | System | Username | Initial password | SSH command (replace IP) |
+          | --- | --- | --- | --- |
+          | Ubuntu | ubuntu | ubuntu | ssh -t ubuntu@IP |
+          | Debian | debian | debian | ssh -t debian@IP |
+
+          Use an isolated, trusted LAN. Anyone who can reach SSH could claim the account first.
+          Insert the microSD and connect Ethernet. With the factory eMMC loader, hold MASKROM, press and release RESET, then release MASKROM.
+          Find eaidk-310 in the router's DHCP leases. No display is required for SSH.
+          At Current password, repeat the initial password. Enter a new password twice. Reconnect with it if disconnected.
+          Desktop also supports changing it in the graphical login screen. Both methods share one account.
+          See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
           [Installing to eMMC]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/emmc.md) overwrites the factory system.
 
           [Source]($GITHUB_SERVER_URL/$GH_REPO/tree/$GITHUB_SHA) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) · [Third-party notices]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/THIRD_PARTY.md)

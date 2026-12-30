@@ -2,10 +2,9 @@
 # to the end of the actual boot medium on first boot.
 image_size = "fit+5%"
 
-# The random build-time password stays on the temporary GitHub runner.
-# The physical owner chooses a replacement on the first local console.
-first_boot_password = "generated"
-first_boot_password_length = 32
+# Each distribution supplies its public starter password in its own base.toml.
+# boot2deb only expires the password if no SSH key is baked into the image.
+ssh_authorized_keys = []
 first_boot_password_expire = true
 sudo = "password"
 

@@ -1,6 +1,6 @@
 # EAIDK-310 首次启动
 
-以下步骤适用于这个仓库生成的镜像。其他项目、原厂恢复包使用的引导和分区方式可能不同。
+无屏使用推荐 **Lite + 有线 SSH**。请先核对发布说明是否带有 **First login over wired SSH** 登录表。第 2、3 版请看[旧镜像说明](#第-23-版旧镜像)。原厂系统和其他项目的镜像有各自的启动方式与账号。
 
 ## 校验与写卡
 
@@ -16,13 +16,50 @@
 
 ## 开机与登录
 
-- 推荐接有线网络，使用 5 V Micro-USB 供电。可接 HDMI 和 USB 键盘，也可使用 **3.3 V TTL 串口**，UART2，1500000 波特，8N1，无流控。CON2 针脚图及接法见[板卡资料](../hardware/)。
-- 断电插卡。若 eMMC 仍是原厂引导，按住 **MASKROM**，上电后按下并松开 **RESET**，看到串口文字后松开 MASKROM。保留原厂引导时，每次启动这张卡可能都需要这样操作。不要误按 RECOVER。
-- 看到 `U-Boot SPL 2026.10` 表示进入了这套引导。看到 `U-Boot 2017.09` 通常表示仍在运行原厂引导。不同批次的出厂内容可能不同。
-- 系统首次扩容后，在本地串口或 HDMI 控制台看到提示时按回车，按两次提示自行输入新密码。两路控制台共享首次设置状态。在自己的可信环境中完成，避免他人抢先接触设备。Ubuntu 账户是 `ubuntu`，Debian 是 `debian`。启动后再验证 SSH。**没有公开默认密码。**
-- 构建器生成的随机密码文件留在临时运行器。镜像首次启动时的 [控制台设置程序](../board/devices/eaidk-310/overlay/usr/local/lib/eaidk-310/enroll.sh) 用系统的 `passwd` 设置本机密码。若未看到提示，先检查串口输出、HDMI 和键盘，保留启动日志供排查。
-- Desktop 首次设置完密码后进入 LightDM，选择 Xfce 会话并登录。Lite 保持命令行。系统语言为英文，时区为 UTC。
-- 当前源码构建的四种镜像均内置[内存管理工具](memory-manager.md)。登录后用 `set-memory status` 查看内存和交换设备，运行 `sudo set-memory` 调整下次启动的配置。
+**首次使用请接入只有你能访问的隔离网络。** 初始密码公开，能连接到设备的其他人也可以先登录改密。改密前不要开放公网访问、设置端口转发或接入多人共用的网络。
+
+1. 断电插入写好的 TF 卡，接好 RJ45 网线，使用 5 V Micro-USB 供电。无屏首次使用无需 HDMI、键鼠、串口或额外配置文件。
+2. **eMMC 仍有原厂引导时**，按住靠近 USB 接口的 **MASKROM**，按下并松开 **RESET**，再松开 **MASKROM**。松开 RESET 时一定要继续按住 MASKROM。不要按 RECOVER。有串口时可等出现文字后再松开 MASKROM。此操作保留 eMMC 的内容。使用原厂引导期间，每次重新启动都可能要重复。详见[实测按键顺序](../hardware/device-ref/rk3328/eaidk-310/hardware-reference.md#starting-from-a-card-with-the-emmc-in-place)。
+3. **已把本项目引导装到 eMMC 时**，默认自动尝试 TF 卡，再尝试 eMMC。可用 [`sudo set-boot`](emmc.md) 调整。选项只在本项目的 U-Boot 中生效。若已启动某个内核，网络或登录失败不会自动切换系统。
+4. 等待首次扩容和 SSH 主机密钥生成。在路由器的有线设备或 DHCP 租约中找到 `eaidk-310`。取得 IP 后按下表连接。
+
+### SSH 登录与首次改密
+
+| 新镜像 | 用户名 | 初始密码 | 连接命令，将 IP 替换为板子地址 |
+| --- | --- | --- | --- |
+| Ubuntu 26.04 LTS Lite / Desktop | `ubuntu` | `ubuntu` | `ssh -t ubuntu@IP` |
+| Debian 13 Lite / Desktop | `debian` | `debian` | `ssh -t debian@IP` |
+
+在电脑终端连接已确认是自己板子的地址。首次登录需要交互式终端，先完成下面的步骤，再用 SFTP、IDE 或非交互命令。
+
+1. SSH 提示输入密码时，输入初始密码。终端不回显密码字符。
+2. 看到 `Current password:` 或旧密码提示时，再输入一次初始密码。
+3. 在 `New password:` 和 `Retype new password:` 分别输入同一个新的强密码。不要在其他设备复用。
+4. 改密后 SSH 可能断开。用同一命令和新密码重连。`sudo` 使用新密码。镜像禁止 SSH 空密码和 root 直接登录。
+
+四版使用[共用的过期策略](../board/base.toml)和各发行版的公开初始口令配置（[Ubuntu](../ubuntu/26.04/base.toml)、[Debian](../debian/13/base.toml)）。镜像制作时就标记密码已过期，系统不会在下次启动时重新写入初始密码。只在首次登录时修改一次。按[迁移方式](emmc.md)复制已有系统会保留你设置的密码。
+
+### Desktop 图形登录
+
+开机直接显示 LightDM 登录界面。选择或输入上表的用户名，使用初始密码登录。按图形界面的提示输入当前密码和两次新密码，必要时用新密码重新登录并选择 Xfce。若已用 SSH 修改过，直接用新密码。两种入口使用同一账户，先在一边完成即可。Desktop 也可以全程通过 SSH 使用。
+
+系统使用英文和 UTC。登录后用 `set-memory status` 查看状态，运行 `sudo set-memory` 打开[内存管理工具](memory-manager.md)。
+
+## 无屏启动排查
+
+| 现象 | 排查顺序 |
+| --- | --- |
+| 路由器没有新 IP | DHCP 无需等待登录。先确认 TF 卡写入的是整盘镜像，按上述按键顺序重新启动。检查路由器端口链路灯，换网线或端口，确认有线网段开启 DHCP。主机名可能不显示，比较上电前后的租约。板上的红灯只说明供电。 |
+| 已分配 IP，SSH 暂时连不上 | 确认地址属于这块板，等待首次扩容和密钥生成。确认电脑与板子可互访，访客网络可能把设备隔离。 |
+| 可以连接，但未出现改密提示或认证失败 | 核对实际启动介质、镜像版本和用户名，使用 `ssh -t`。已改过密码的系统需使用新密码。若提示主机密钥变化，先核实设备身份及是否重刷。 |
+
+仍无法判断实际启动位置时，可选用 **3.3 V TTL 串口**，UART2，1500000 波特，8N1，无流控，接法见[板卡资料](../hardware/)。`U-Boot SPL 2026.10` 表示本项目使用的引导版本，`U-Boot 2017.09` 通常是原厂引导。只凭没有 IP 无法区分引导、内核和网络故障。登录后用 `findmnt -no SOURCE /` 和 `lsblk -o NAME,SIZE,MODEL,MOUNTPOINTS` 核对实际根盘。
+
+## 第 2、3 版旧镜像
+
+[第 2 版](https://github.com/Ronnie-Young/EAIDK-310/actions/runs/52680974080)和[第 3 版](https://github.com/Ronnie-Young/EAIDK-310/actions/runs/52719047953)账号仍为 `ubuntu` 或 `debian`。初始密码为构建时生成的随机值，未随 Release 分发。旧版需在 HDMI 键盘或串口控制台按回车设置自己的密码，再使用 SSH。已经设过密码的旧系统继续用原密码。
+
+旧镜像单独添加 SSH 公钥也不会解除首次密码过期要求，见[构建器说明](https://github.com/gregordinary/boot2deb/blob/5adf3a18fca019251e6ed19de39f21b66c5ba7d0/docs/src/access.md#keys-and-password-expiry)。无屏新装请选带登录表的新 Release，先备份再重写 TF 卡，或另用一张空卡。无需改动原厂 eMMC。
 
 ## 自动扩容
 

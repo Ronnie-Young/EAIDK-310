@@ -1,0 +1,3 @@
+# Public first login: ubuntu / ubuntu. The shared policy requires a change.
+first_boot_password = "supplied"
+first_boot_password_hash = '$6$eaidk310ubuntu$pOWRINq8GW/u7AjyKiYXeMxutEDO6ntibEmcBPH0ct.acpETeFTLhfjMQnLbPUFzjLNs/cUYdSun0pZh567Gu1'
