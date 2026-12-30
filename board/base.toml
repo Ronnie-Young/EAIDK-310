@@ -1,0 +1,18 @@
+# The random build-time password stays on the temporary GitHub runner.
+# The physical owner chooses a replacement on the first local console.
+first_boot_password = "generated"
+first_boot_password_length = 32
+first_boot_password_expire = true
+sudo = "password"
+
+locale = "en_US.UTF-8"
+locales_generate = ["en_US.UTF-8"]
+timezone = "UTC"
+
+# Only required & important packages plus hardware, console and network essentials.
+packages = [
+    "dbus", "libpam-systemd", "sudo", "fdisk", "util-linux", "e2fsprogs",
+    "openssh-server", "openssh-client", "ca-certificates", "curl",
+    "iproute2", "iputils-ping", "usbutils", "nano", "xz-utils", "zstd",
+    "locales", "keyboard-configuration", "console-setup", "tzdata",
+]

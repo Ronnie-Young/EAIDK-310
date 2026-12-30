@@ -1,0 +1,8 @@
+# Debian 13 minimal ARM64 for OPEN AI LAB EAIDK-310.
+# Device support inherited from boot2deb. Pending hardware validation.
+device = "eaidk-310"
+suite = "trixie"
+
+[support]
+status = "experimental"
+date = "2026-12-30"

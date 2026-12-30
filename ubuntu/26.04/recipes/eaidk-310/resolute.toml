@@ -1,0 +1,8 @@
+# Ubuntu 26.04 LTS minimal ARM64 for OPEN AI LAB EAIDK-310.
+# Device support inherited from boot2deb. Pending hardware validation.
+device = "eaidk-310"
+suite = "resolute"
+
+[support]
+status = "experimental"
+date = "2026-12-30"

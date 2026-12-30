@@ -1,0 +1,41 @@
+# Derived from gregordinary/boot2deb recipes/eaidk-310/forky.lock at 5adf3a18fca0.
+# Same source and hardware inputs. This separate lock targets Debian 13.
+# The runner checks it against the resolved board config before packaging.
+[kernel]
+id = "rk3328-mainline"
+source = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git"
+ref = "v7.4"
+commit = "87b69755cfd30f028f8f8822a7f1ea88036f7d88"
+revision = 2
+config_sha256 = "f69c3e7afc19448784a90dfd3781fb9435e7f1f6f580f478f4de0a2564a0b48a"
+
+[kernel.patches]
+series = ["rk3328-fixes"]
+sha256 = "463b252e68c612f2b29e8ca0cb06a11d1d4f4ede32233ca7b9ac2214d57b113a"
+
+[patches]
+source = "https://github.com/gregordinary/patches.git"
+ref = "main"
+commit = "d916be88f42f7c2e1fd1ce577c9257101a95072b"
+
+[uboot]
+source = "https://git.u-boot-project.org/u-boot/u-boot.git"
+ref = "v2026.10"
+commit = "5508406582f6f7120dce0c4b3059819a41788db2"
+revision = 2
+config_sha256 = "a6f983a25d7768eb6215ab2c90173118aa2b43844ac0dd17b29230c30d81f0f5"
+
+[uboot.patches]
+series = ["eaidk-310-loader"]
+sha256 = "aacdca941600811248c0e3684a25e2c10cf3f5850957a0ab7ae80f36aa0e54ae"
+
+[rootfs]
+distro = "debian"
+suite = "trixie"
+source_date_epoch = 1798507006
+
+[blobs]
+source = "https://github.com/rockchip-linux/rkbin.git"
+ref = "master"
+commit = "3e288fe814e059dd06833495f845cab04ac20a5c"
+atf = "rk322xh_bl31_v1.49.elf@sha256:0cd303ba98bf403ce6de8a8505c0f7c5ac82d1b96ddfa16f67b7b26255f04035"

@@ -1,0 +1,11 @@
+# Select the X11 session explicitly. boot2deb installs Depends without Recommends.
+packages = [
+    "xserver-xorg", "xserver-xorg-input-libinput", "x11-xserver-utils",
+    "xauth", "xfonts-base", "libgl1-mesa-dri", "libegl-mesa0",
+    "dbus-x11", "lightdm", "lightdm-gtk-greeter",
+    "xfce4", "xfce4-session", "xfce4-panel", "xfce4-settings",
+    "xfce4-terminal", "xfce4-notifyd", "xfdesktop4", "xfwm4",
+    "thunar", "mousepad", "mate-polkit", "xdg-user-dirs", "xdg-utils",
+    "adwaita-icon-theme", "fonts-dejavu-core", "epiphany-browser",
+    "glib-networking", "gstreamer1.0-plugins-good",
+]

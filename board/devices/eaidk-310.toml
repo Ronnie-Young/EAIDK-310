@@ -1,0 +1,3 @@
+# Merge just the suite allowlist over boot2deb's existing EAIDK-310 target.
+# Keep the original forky recipe resolvable. Our two release recipes use stable suites.
+supported_suites = ["forky", "trixie", "resolute"]

@@ -1,0 +1,4 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+
+#include "rk3328-generic-u-boot.dtsi"
+#include "rk3328-sdram-lpddr3-1600.dtsi"

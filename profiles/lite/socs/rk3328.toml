@@ -1,0 +1,2 @@
+# Keep the SoC drivers, leave out optional media utilities.
+packages = []

@@ -1,0 +1,12 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * OPEN AI LAB EAIDK-310 (RK3228H, LPDDR3): the generic RK3328 board, which has
+ * the eMMC, microSD, USB OTG and UART wiring this board uses.
+ */
+
+#include "rk3328-generic.dts"
+
+/ {
+	model = "OPEN AI LAB EAIDK-310";
+	compatible = "openailab,eaidk-310", "rockchip,rk3328";
+};

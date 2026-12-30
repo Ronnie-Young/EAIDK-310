@@ -1,0 +1,17 @@
+.DS_Store
+._*
+/build/
+/cache/
+/out/
+/target/
+/tmp/
+*.credentials.toml
+*.dtb
+*.img
+*.img.xz
+*.img.gz
+*.iso
+*.log
+*.pem
+.env
+__pycache__/

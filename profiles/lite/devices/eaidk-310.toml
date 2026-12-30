@@ -1,0 +1,2 @@
+# No graphical stack. The shared board/base.toml defines the CLI tools.
+packages = []
