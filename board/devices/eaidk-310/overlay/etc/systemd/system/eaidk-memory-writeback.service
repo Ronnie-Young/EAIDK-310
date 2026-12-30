@@ -1,0 +1,10 @@
+[Unit]
+Description=EAIDK-310 experimental ZRAM cold page writeback
+After=eaidk-memory.service
+ConditionPathExists=/run/eaidk-memory-writeback
+ConditionPathExists=!/etc/eaidk-memory.disabled
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/set-memory writeback-tick
+TimeoutStartSec=10min

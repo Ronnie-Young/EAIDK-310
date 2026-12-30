@@ -4,5 +4,7 @@
 *.toml text eol=lf
 *.yml text eol=lf
 *.patch -text
+# Unified diff context adds a space before the kernel's indentation tabs.
+hardware/linux/*.patch whitespace=-space-before-tab
 *.dts text eol=lf
 *.lock text eol=lf

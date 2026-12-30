@@ -9,18 +9,6 @@ on:
         required: true
         type: string
         default: v7.4
-      lite_size:
-        description: "Lite image size before automatic expansion"
-        type: choice
-        required: true
-        default: 2G
-        options: ["2G", "3G", "4G"]
-      desktop_size:
-        description: "Desktop image size before automatic expansion"
-        type: choice
-        required: true
-        default: 4G
-        options: ["4G", "5G", "6G"]
       jobs:
         description: "Parallel compiler jobs per ARM64 runner"
         type: choice
@@ -33,6 +21,11 @@ on:
         required: true
         default: xz
         options: [xz, gz]
+      trim_kernel:
+        description: "EAIDK-310 kernel trim (4 CPUs, CMA 128 MiB, no PCIe or SATA)"
+        type: boolean
+        required: false
+        default: false
       reuse_board:
         description: "Allow reuse of matching kernel and U-Boot outputs from earlier runs"
         type: boolean
@@ -46,6 +39,7 @@ env:
   KERNEL: ${{ inputs.kernel }}
   JOBS: ${{ inputs.jobs }}
   COMPRESSION: ${{ inputs.compression }}
+  TRIM_KERNEL: ${{ inputs.trim_kernel }}
 
 jobs:
   board:
@@ -57,11 +51,12 @@ jobs:
     env:
       DISTRO: debian
       EDITION: lite
-      IMAGE_SIZE: ${{ inputs.lite_size }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
+      - name: Check storage plans, safeguards and progress using synthetic devices
+        run: python3 -IB tests/storage.py
       - name: Prepare the common toolchain and resolve both source locks
         run: bash ci/build.sh prepare-board
       - name: Reuse exact hardware build inputs across runs
@@ -69,7 +64,7 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/eaidk-310/boot2deb/cache/artifacts
-          key: eaidk-arm64-v1-${{ inputs.kernel }}-${{ hashFiles('ci/**', 'board/devices/*.toml', 'hardware/linux/**', 'hardware/patches/**', 'hardware/u-boot/**', 'ubuntu/**/recipes/**', 'debian/**/recipes/**') }}
+          key: eaidk-arm64-v2-${{ inputs.kernel }}-${{ inputs.trim_kernel }}-${{ hashFiles('ci/**', 'board/devices/*.toml', 'board/fragments/**', 'hardware/linux/**', 'hardware/patches/**', 'hardware/u-boot/**', 'ubuntu/**/recipes/**', 'debian/**/recipes/**') }}
       - name: Produce the shared Linux and bootloader packages
         run: bash ci/build.sh board
       - name: Confirm cache identities for all four recipes and seal the bundle
@@ -98,7 +93,6 @@ jobs:
     env:
       DISTRO: ${{ matrix.distribution }}
       EDITION: ${{ matrix.edition }}
-      IMAGE_SIZE: ${{ matrix.edition == 'lite' && inputs.lite_size || inputs.desktop_size }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -113,9 +107,11 @@ jobs:
         run: bash ci/build.sh prepare-image
       - name: Assemble root filesystem and microSD image from shared packages
         run: bash ci/build.sh image
-      - name: Verify image and collect public files
+      - name: Verify image and collect build records
         run: bash ci/build.sh verify
-      - name: Transfer only the verified release bundle
+      - name: Check built-in set-memory and its boot service
+        run: bash tests/memory-manager.sh "$RUNNER_TEMP/eaidk-310/boot2deb/build/eaidk-310/"*/artifacts/*.rootfs.uapi16
+      - name: Retain verified image and build records in Actions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: verified-${{ matrix.distribution }}-${{ matrix.edition }}-${{ github.run_id }}
@@ -140,48 +136,59 @@ jobs:
           pattern: verified-*-*-${{ github.run_id }}
           merge-multiple: true
           path: out
-      - name: Check all assets and create a single release for this run
+      - name: Verify all records and publish four images plus SHA256SUMS
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           KERNEL: ${{ inputs.kernel }}
           COMPRESSION: ${{ inputs.compression }}
-          LITE_SIZE: ${{ inputs.lite_size }}
-          DESKTOP_SIZE: ${{ inputs.desktop_size }}
           BOARD_DIGEST: ${{ needs.board.outputs.digest }}
         working-directory: out
         run: |
           set -euo pipefail
           [[ "$KERNEL" =~ ^v7\.4(\.[1-9][0-9]{0,2})?$ && "$COMPRESSION" =~ ^(gz|xz)$ ]]
-          files=()
+          images=()
+          sizes=()
           for distro in ubuntu-26.04 debian-13; do
             for edition in lite desktop; do
               name="eaidk-310-$distro-$edition-arm64-linux-$KERNEL"
+              # Verify the full Actions bundle. Only the disk image goes to Releases.
               sha256sum -c "$name.sha256"
-              files+=("$name.img.$COMPRESSION" "$name.provenance.toml" "$name.plan" "$name.lock")
+              image="$name.img.$COMPRESSION"
+              [[ -s "$image" && -f "$image" && ! -L "$image" ]]
+              images+=("$image")
+              bytes=$(python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["image"]["image_bytes"])' < "$name.provenance.toml")
+              [[ "$bytes" =~ ^[1-9][0-9]*$ ]]
+              sizes+=("$(( (bytes + 1048575) / 1048576 )) MiB")
             done
           done
-          sha256sum "${files[@]}" > SHA256SUMS
+          (( ${#images[@]} == 4 ))
+          sha256sum "${images[@]}" > SHA256SUMS
           tag="eaidk-310-$KERNEL-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
+          assets="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
           cat > NOTES.md <<EOF
           **EAIDK-310 · Rockchip RK3228H · ARM64**
 
           | System | Lite | Desktop |
           | --- | --- | --- |
-          | Ubuntu 26.04 LTS | $LITE_SIZE | $DESKTOP_SIZE |
-          | Debian 13 | $LITE_SIZE | $DESKTOP_SIZE |
+          | Ubuntu 26.04 LTS | [Lite (${sizes[0]})]($assets/${images[0]}) | [Desktop (${sizes[1]})]($assets/${images[1]}) |
+          | Debian 13 | [Lite (${sizes[2]})]($assets/${images[2]}) | [Desktop (${sizes[3]})]($assets/${images[3]}) |
 
-          Linux $KERNEL · U-Boot v2026.10 · $COMPRESSION · English / UTC
+          Choose one image and verify it with [SHA256SUMS]($assets/SHA256SUMS).
+          Sizes are uncompressed, rounded up to MiB. The root filesystem grows to fill the boot medium on first boot.
+
+          Linux $KERNEL · Board trim $TRIM_KERNEL · U-Boot v2026.10 · $COMPRESSION · English / UTC
 
           Shared board artifact SHA-256: $BOARD_DIGEST
 
           Experimental microSD images. All four passed offline image checks. Hardware testing is pending.
           Use Ethernet. At the local console, press Enter to set a new password for ubuntu or debian.
-          Keep the factory eMMC intact. See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
+          Start with a microSD card. See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
+          [Installing to eMMC]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/emmc.md) overwrites the factory system.
 
           [Source]($GITHUB_SERVER_URL/$GH_REPO/tree/$GITHUB_SHA) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) · [Third-party notices]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/THIRD_PARTY.md)
           EOF
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
             --title "EAIDK-310 · Ubuntu 26.04 & Debian 13 · Linux $KERNEL · #$GITHUB_RUN_NUMBER" \
-            --notes-file NOTES.md "${files[@]}" SHA256SUMS
+            --notes-file NOTES.md "${images[@]}" SHA256SUMS
           printf '[Release %s](%s/%s/releases/tag/%s)\n' "$tag" "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$GITHUB_STEP_SUMMARY"

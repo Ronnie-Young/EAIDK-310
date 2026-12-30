@@ -1,0 +1,4 @@
+#!/bin/sh
+set -eu
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+exec /usr/bin/unshare --mount --propagation private /usr/bin/python3 -IB /usr/local/lib/eaidk-310/storage.py install "$@"

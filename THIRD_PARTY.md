@@ -15,7 +15,9 @@
 
 ## 镜像内容
 
-每个 Release 随附构建使用的上游版本锁、软件包计划和来源记录。Linux 内核、U-Boot、BL31 和用户空间分别使用各自的许可证。查看上游源码及分发条款时，请以具体版本锁为准。
+本项目另提供 [Linux CPU 型号补丁](hardware/linux/101-eaidk-310-cpu-name.patch)（GPL-2.0-only）和 [U-Boot 启动顺序补丁](hardware/u-boot/0002-eaidk-310-boot-order.patch)（GPL-2.0-or-later）。[云端脚本](ci/board-patches.py)在核验原始序列后追加两份补丁，更新对应摘要和包修订号。可选的[内核配置片段](board/fragments/device/eaidk-310.config)也纳入构建器配置摘要。
+
+新构建的实际版本锁、软件包计划和来源记录在对应 Actions Run 的 `verified-*` 产物内保留 5 天。Release 提供四份镜像、校验表和对应源码提交链接。Linux 内核、U-Boot、BL31 和用户空间分别使用各自的许可证。查看上游源码及分发条款时，请以具体版本锁为准。
 
 - [Linux 7.4 源码](https://github.com/torvalds/linux/tree/87b69755cfd30f028f8f8822a7f1ea88036f7d88) 和 [Linux stable 补丁版本](https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git/)
 - [U-Boot 2026.10](https://github.com/u-boot/u-boot/tree/5508406582f6f7120dce0c4b3059819a41788db2) 和 [Rockchip rkbin](https://github.com/rockchip-linux/rkbin/tree/3e288fe814e059dd06833495f845cab04ac20a5c)

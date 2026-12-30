@@ -1,0 +1,27 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: EAIDK-310 image builder <builder@localhost>
+Subject: [PATCH] board: rockchip: select EAIDK-310 boot order on each boot
+
+SPDX-License-Identifier: GPL-2.0-or-later
+
+The RK3328 U-Boot tree aliases eMMC to mmc0 and SD to mmc1. Linux
+numbers these controllers differently. Read a presence flag from the
+eMMC seed partition, without importing shell commands from either disk.
+The TF rescue flag takes precedence even if eMMC was selected.
+
+diff --git a/configs/eaidk-310-rk3328_defconfig b/configs/eaidk-310-rk3328_defconfig
+--- a/configs/eaidk-310-rk3328_defconfig
++++ b/configs/eaidk-310-rk3328_defconfig
+@@ -91,3 +91,12 @@
+ CONFIG_USB_FUNCTION_ROCKUSB=y
+ CONFIG_TPL_TINY_MEMSET=y
+ CONFIG_ERRNO_STR=y
++CONFIG_BOOTSTD_FULL=y
++CONFIG_BOOTSTD_DEFAULTS=y
++CONFIG_HUSH_PARSER=y
++CONFIG_CMD_FS_GENERIC=y
++CONFIG_CMD_FAT=y
++CONFIG_USE_PREBOOT=y
++CONFIG_PREBOOT="if test -e mmc 1:1 /RESCUE.TF; then setenv boot_targets mmc1 mmc0; elif test -e mmc 0:1 /EMMC.PRI; then setenv boot_targets mmc0 mmc1; else setenv boot_targets mmc1 mmc0; fi"
++CONFIG_USE_BOOTCOMMAND=y
++CONFIG_BOOTCOMMAND="bootflow scan -lb"

@@ -14,16 +14,32 @@
 - [Lite](profiles/lite/) 只带命令行和基本工具，适用 1 GB 内存的开发板、SSH 和后台服务。
 - [Desktop](profiles/desktop/) 采用 Xfce + X11 和 LightDM，带 Xfce Terminal、Thunar、Mousepad 和 GNOME Web（Epiphany）。不配置自动登录，不预装办公套件。板上内存有限，建议少开浏览器标签。
 
-[下载已发布镜像](https://github.com/Ronnie-Young/EAIDK-310/releases) · [启动、登录与排查](docs/first-boot.md) · [板卡资料](hardware/) · [历史系统和固件](EAIDK-310资料索引.md)
+[下载已发布镜像](https://github.com/Ronnie-Young/EAIDK-310/releases) · [启动、登录与排查](docs/first-boot.md) · [安装系统与启动顺序](docs/emmc.md) · [板卡资料](hardware/) · [历史系统和固件](EAIDK-310资料索引.md)
+
+## 安装系统与启动顺序
+
+用新镜像从 TF 卡启动后，先运行 **`sudo install-system --plan`**，预览目标盘、将删除的分区和新布局。确认备份后运行 **`sudo install-system`**。默认迁移当前系统，也能用校验过的 Release 全新安装。支持 TF 与 eMMC 双向迁移，可自定 `/boot`、`/tmp` 和 Swap，根分区使用剩余空间。USB 可作副本，当前引导器无法从 USB 启动。
+
+**写入会清空目标盘。** 各阶段均显示当前动作和耗时，数据传输还显示进度条、速度、处理量和预计剩余时间。格式化原卡需成功从 eMMC 启动后再次确认。**`sudo set-boot`** 可切换 TF 优先（默认）和 eMMC 优先，原厂引导不读取这些设置。[完整操作与恢复步骤](docs/emmc.md)
+
+## 板端内存管理
+
+用当前源码构建的 Ubuntu 和 Debian 的 Lite、Desktop 镜像都内置内存管理工具。登录后运行 **`sudo set-memory`** 打开英文菜单，查看 RAM、Swap、CMA 以及当前和下次启动的方案。用方向键和回车选择，按 `S` 看详细统计，按 `M` 调整 CMA，按 `Q` 取消或退出。[菜单预览与操作说明](docs/memory-manager.md#交互菜单)
+
+默认仅启用按需分配的 LZ4 ZRAM，逻辑容量为实际内存的 50%。在板端用 `sudo set-memory` 选择 A（ZRAM 加低优先级磁盘 Swap）、B（ZSWAP 加磁盘 Swap）或 [C（实验性压缩写回）](docs/memory-manager.md#方案-c-实验性压缩写回)。**C 默认关闭，会覆盖指定分区的数据，必须使用独立的空白分区并再次确认。** 设置在重启后生效，CMA 单独调整。[内存规划与实测方法](docs/memory-plan.md)
 
 ## 构建和发布
 
 1. 打开 [Actions · EAIDK-310](https://github.com/Ronnie-Young/EAIDK-310/actions/workflows/images.yml)，点击 **Run workflow**，选 `main`。推送、PR、打标签和定时任务都不会触发构建。
-2. 一次选定参数。默认使用 **Linux v7.4**、Lite 2G、Desktop 4G、每台运行器 4 个编译任务和 XZ 压缩。内核可填写已有的 `v7.4.x` 补丁版本，需与板级补丁兼容。Lite 大小可选 2G、3G、4G，Desktop 可选 4G、5G、6G。每台运行器并行数可选 2、3、4，压缩格式可选 XZ 或 Gzip。
-3. 公共任务在 GitHub 的 ARM64 运行器上准备引导程序和内核。默认勾选 `reuse_board`，允许跨 Run 复用与当前输入一致的组件。取消勾选可强制本轮全新编译一次，四份镜像仍会共用这一次的结果。随后四个任务并行组装各自的根文件系统。首次启动会尝试将根分区扩到卡的剩余空间。
+2. 默认使用 **Linux v7.4**、每台运行器 4 个编译任务和 XZ 压缩。内核可填写已有的 `v7.4.x` 补丁版本，需与板级补丁兼容。每台运行器并行数可选 2、3、4，压缩格式可选 XZ 或 Gzip。无需填写镜像容量。`trim_kernel` 默认关闭，勾选后四个版本共用[板级裁剪配置](board/fragments/device/eaidk-310.config)，限制到 4 核，默认 CMA 调为 128 MiB，关闭板上没有的 PCIe、原生 SATA、其他平台 GPU 和多种服务器控制器。保留 USB 存储和网卡、板载以太网、HDMI、Lima、音视频和内存管理。
+3. 公共任务在 GitHub 的 ARM64 运行器上准备引导程序和内核。默认勾选 `reuse_board`，允许跨 Run 复用与当前输入一致的组件。取消勾选可强制本轮全新编译一次，四份镜像仍会共用这一次的结果。随后四个任务并行组装各自的根文件系统。
 4. 四个任务互不取消。每个任务运行 `verify-image`，检查桌面组件是否符合所选版本，再做压缩完整性检查。四份镜像全部成功后，独立任务复核 SHA-256，向**本仓库**发布一个包含四份镜像的预发布 Release。非默认分支仅保留 Actions 临时产物，构建不全时不会发布。
 
-Release 附带整盘镜像、`SHA256SUMS`、源码锁 `.lock`、软件包清单 `.plan` 和来源记录 `.provenance.toml`。镜像使用本次运行时的发行版软件包，每次构建的包版本可能不同。只需刷入解压后的 `.img`。**不要把签名、校验或成功构建当作上板测试。**
+四个版本各自按实际内容计算整盘镜像大小。[共用配置](board/base.toml)使用 `fit+5%`，给 ext4 留出约 5% 的首启写入空间。发布说明列出各镜像解压后、扩容前的大小。首次启动会自动将根分区和文件系统扩展到当前 TF 卡或 eMMC 的剩余可用空间，详见[容量检查](docs/first-boot.md#自动扩容)。
+
+本工作流向 Release 上传 **4 个压缩镜像和 1 份 `SHA256SUMS`**。从发布说明的表格选一个镜像，校验后解压，写入 `.img`。[GitHub 会自动附上两个源码包](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)，刷机无需下载。**镜像通过离线检查后仍需实板验证。**
+
+每次构建的包版本可能不同。排查构建问题时，可在对应 Actions Run 的 `verified-*` 产物中查看源码锁 `.lock`、软件包清单 `.plan` 和来源记录 `.provenance.toml`。工作流设置的保留期为 5 天。
 
 ## 四份镜像怎样复用内核
 
@@ -46,9 +62,10 @@ flowchart LR
 ## 板级配置
 
 - Linux 和 U-Boot 按 **RK3328 / ARM64** 支持 RK3228H。无 H 后缀的 RK3228 是另一颗芯片。请选用本板专用的 [DTS](hardware/linux/rk3328-eaidk-310.dts) 和 [U-Boot 配置](hardware/u-boot/configs/eaidk-310-rk3328_defconfig)。
+- [CPU 型号补丁](hardware/linux/101-eaidk-310-cpu-name.patch)只在板型和 Cortex-A53 标识匹配时向原生 ARM64 的 `/proc/cpuinfo` 提供 `RK3228H Cortex-A53`。可运行 `grep -m1 'model name' /proc/cpuinfo` 检查。读取该字段的[监控软件](https://github.com/aristocratos/btop/blob/v1.4.6/src/linux/btop_collect.cpp#L391-L420)可据此识别，频率仍按运行时数据获取。镜像不预装 btop 或个人配置。
 - [boot2deb 原始板卡配置](https://github.com/gregordinary/boot2deb/blob/5adf3a18fca019251e6ed19de39f21b66c5ba7d0/devices/eaidk-310.toml)只列出 Debian Forky。本项目用 [共用板级覆盖配置](board/devices/eaidk-310.toml)增加 `trixie` 和 `resolute`，保留上游的 Linux 7.4、U-Boot 2026.10、Rockchip BL31 和 extlinux 启动方式。默认采用 U-Boot DDR 初始化。
 - [构建依赖](ci/upstream.env)使用完整提交号。[工作流](.github/workflows/images.yml)仅设 `workflow_dispatch`。[构建脚本](ci/build.sh)限制在 GitHub 托管的 Linux ARM64 手动任务运行。构建任务只有读取仓库的权限，发布权限仅供独立的发布任务使用。
-- 更新内核大版本时，先检查 [内核补丁范围](hardware/patches/series/rk3328-fixes.toml)、配置片段和两套锁。当前版本锁从上游 EAIDK-310 配置派生，发行版字段分别指向 Ubuntu 和 Debian。若手选补丁版本，云端重算来源锁，实际版本随 Release 提供。
+- 更新内核大版本时，先检查 [内核补丁范围](hardware/patches/series/rk3328-fixes.toml)、配置片段和两套锁。当前版本锁从上游 EAIDK-310 配置派生，发行版字段分别指向 Ubuntu 和 Debian。若手选补丁版本，云端重算来源锁，实际版本见对应 Run 的构建记录。
 
 ## 许可与来源
 

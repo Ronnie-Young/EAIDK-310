@@ -1,0 +1,12 @@
+[Unit]
+Description=EAIDK-310 experimental ZRAM writeback interval
+After=eaidk-memory.service
+PartOf=eaidk-memory.service
+ConditionPathExists=/run/eaidk-memory-writeback
+ConditionPathExists=!/etc/eaidk-memory.disabled
+
+[Timer]
+OnActiveSec=15min
+OnUnitInactiveSec=15min
+AccuracySec=5s
+Unit=eaidk-memory-writeback.service

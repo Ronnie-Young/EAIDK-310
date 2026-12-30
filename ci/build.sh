@@ -12,11 +12,8 @@ cd "$GITHUB_WORKSPACE"
 source ci/upstream.env
 [[ "$KERNEL" =~ ^v7\.4(\.[1-9][0-9]{0,2})?$ ]] || { echo 'Expected v7.4 or v7.4.x'; exit 2; }
 [[ "$JOBS" =~ ^[234]$ && "$COMPRESSION" =~ ^(xz|gz)$ ]] || exit 2
-case "$EDITION" in
-    lite) [[ "$IMAGE_SIZE" =~ ^[234]G$ ]] || exit 2 ;;
-    desktop) [[ "$IMAGE_SIZE" =~ ^[456]G$ ]] || exit 2 ;;
-    *) exit 2 ;;
-esac
+[[ "$EDITION" == lite || "$EDITION" == desktop ]] || exit 2
+[[ "$TRIM_KERNEL" == true || "$TRIM_KERNEL" == false ]] || exit 2
 work="$RUNNER_TEMP/eaidk-310"
 builder="$work/boot2deb"
 tool="$work/bin/boot2deb"
@@ -76,6 +73,14 @@ prepare() {
     diff -r hardware/patches/rk3328 "$patches/rk3328"
     cmp "$patches/series/eaidk-310-loader.toml" hardware/patches/series/eaidk-310-loader.toml
     cmp "$patches/series/rk3328-fixes.toml" hardware/patches/series/rk3328-fixes.toml
+    if [[ "$TRIM_KERNEL" == true ]]; then
+        printf '\ndevice_config_fragments = ["device/eaidk-310"]\n' >> board/devices/eaidk-310.toml
+        # Use a separate kernel package revision for the optional delta.
+        sed -i -e '/^\[kernel\]$/,/^\[kernel\.patches\]$/ {
+          s/^revision = 2$/revision = 3/
+          s/^config_sha256 = .*/config_sha256 = "'"$TRIM_CONFIG_SHA256"'"/
+        }' debian/13/recipes/eaidk-310/trixie.lock ubuntu/26.04/recipes/eaidk-310/resolute.lock
+    fi
     if [[ "$1" == board ]]; then
         sudo apt-get install -y --no-install-recommends build-essential
         rustup toolchain install stable --profile minimal
@@ -87,6 +92,7 @@ prepare() {
         printf '%s  %s\n' "$BOARD_DIGEST" "$bundle" | sha256sum --check -
         tar -xf "$bundle" -C "$work" --no-same-owner
         [[ "$(cat "$work/pins/revision")" == "$GITHUB_SHA" ]]
+        python3 ci/board-patches.py "$patches" "$lock"
         if [[ "$KERNEL" == v7.4 ]]; then
             cmp "$work/pins/$suite.lock" "$lock"
         else
@@ -110,8 +116,8 @@ resolve() {
     for rev in "$UBOOT_REV" "$PATCHES_REV" "$RKBIN_REV"; do
         grep -Fqx "commit = \"$rev\"" "$lock"
     done
-    b2d resolve "$recipe" --image-size "$IMAGE_SIZE"
-    b2d doctor "$recipe" --image-size "$IMAGE_SIZE"
+    b2d resolve "$recipe"
+    b2d doctor "$recipe"
 }
 
 prepare_board() {
@@ -123,6 +129,12 @@ prepare_board() {
         if [[ "$KERNEL" != v7.4 ]]; then
             b2d update "$recipe" --kernel-ref "$KERNEL" --uboot-ref v2026.10 --patches-path "$patches"
         fi
+    done
+    # Update needs a clean upstream checkout. Extend the series only afterwards.
+    python3 ci/board-patches.py "$patches" debian/13/recipes/eaidk-310/trixie.lock \
+        ubuntu/26.04/recipes/eaidk-310/resolute.lock
+    for DISTRO in ubuntu debian; do
+        target
         resolve
         cp "$lock" "$work/pins/$suite.lock"
     done
@@ -146,6 +158,7 @@ board() {
         mirror=https://github.com/gregkh/linux.git
     fi
     b2d build "$recipe" --stage kernel --jobs "$JOBS" --kernel-src "$mirror" --patches-path "$patches"
+    bash ci/check-kernel.sh "$TRIM_KERNEL" "$builder"/cache/artifacts/kernel/*/.config
     b2d build "$recipe" --stage uboot --jobs "$JOBS" \
         --uboot-src https://github.com/u-boot/u-boot.git --patches-path "$patches"
 }
@@ -182,8 +195,7 @@ image() {
     # Full assembly keeps the normal upstream provenance and verify-image path.
     # If a restore fails, there are no kernel or U-Boot source checkouts in this
     # job. The local-only source paths deliberately cannot trigger a new clone.
-    b2d build "$recipe" --jobs "$JOBS" --layout combined \
-        --image-size "$IMAGE_SIZE" --compress "$COMPRESSION" \
+    b2d build "$recipe" --jobs "$JOBS" --layout combined --compress "$COMPRESSION" \
         --kernel-src "$work/cache-only/linux" --uboot-src "$work/cache-only/u-boot" \
         --patches-path "$patches"
     python3 - "$artifacts/$base.provenance.toml" <<'PY'
@@ -201,9 +213,16 @@ verify() {
     local manifest="$artifacts/$base.rootfs.uapi16"
     local file
     test -s "$manifest"
-    for file in usr/local/lib/eaidk-310/enroll.sh boot/extlinux/extlinux.conf rk3328-eaidk-310.dtb; do
+    for file in usr/local/lib/eaidk-310/enroll.sh boot/extlinux/extlinux.conf rk3328-eaidk-310.dtb \
+        usr/local/bin/install-system usr/local/bin/set-boot usr/local/lib/eaidk-310/storage.py \
+        usr/bin/rsync usr/bin/python3 usr/bin/unshare sbin/mkfs.fat boot/mk_extlinux \
+        usr/lib/boot2deb/first-boot boot2deb-firstboot.service usr/sbin/boot2deb-install-to; do
         grep -Fq "$file" "$manifest" || { echo "Missing image file: $file"; exit 1; }
     done
+    if grep -Fq 'bin/btop' "$manifest"; then
+        echo 'Unexpected btop installation in the generic image'
+        exit 1
+    fi
     for file in bin/xfce4-session bin/epiphany bin/lightdm bin/Xorg bin/mousepad bin/xfce4-terminal; do
         if [[ "$EDITION" == desktop ]]; then
             grep -Fq "$file" "$manifest" || { echo "Desktop missing: $file"; exit 1; }
@@ -212,11 +231,22 @@ verify() {
             exit 1
         fi
     done
-    local disk="$artifacts/$base.img.$COMPRESSION"
+    local disk="$artifacts/$base.img.$COMPRESSION" bytes
     case "$COMPRESSION" in
-        xz) xz -t "$disk" ;;
-        gz) gzip -t "$disk" ;;
+        xz) bytes=$(xz -dc "$disk" | wc -c) ;;
+        gz) bytes=$(gzip -dc "$disk" | wc -c) ;;
     esac
+    # Verify the fitted size against the actual decompressed stream without
+    # storing an extra copy of the disk image on the runner.
+    python3 - "$artifacts/$base.provenance.toml" "$bytes" <<'PY'
+import pathlib, sys, tomllib
+rule = tomllib.loads(pathlib.Path("board/base.toml").read_text())["image_size"]
+image = tomllib.loads(pathlib.Path(sys.argv[1]).read_text())["image"]
+if not rule.startswith("fit+") or image["image_size"] != rule:
+    sys.exit("The image does not use the shared content-based size rule")
+if image["image_bytes"] != int(sys.argv[2]) or image["image_bytes"] <= 0:
+    sys.exit("Decompressed image length does not match the build record")
+PY
     # Releases accept individual assets strictly smaller than 2 GiB.
     (( $(stat -c %s "$disk") < 2147483648 ))
     mkdir out
@@ -228,8 +258,8 @@ verify() {
     cd out
     sha256sum ./*.img.* ./*.toml ./*.plan ./*.lock > "$stem.sha256"
     sha256sum -c "$stem.sha256"
-    printf '**%s / %s** · Linux %s · %s · %s · %s jobs\n' \
-        "$title" "$EDITION" "$KERNEL" "$IMAGE_SIZE" "$COMPRESSION" "$JOBS" >> "$GITHUB_STEP_SUMMARY"
+    printf '**%s / %s** · Linux %s · %s bytes before expansion · %s · %s jobs\n' \
+        "$title" "$EDITION" "$KERNEL" "$bytes" "$COMPRESSION" "$JOBS" >> "$GITHUB_STEP_SUMMARY"
 }
 case "${1:-}" in
     prepare-board) prepare_board ;;

@@ -1,0 +1,12 @@
+[Unit]
+Description=EAIDK-310 memory and swap policy
+After=local-fs.target systemd-sysctl.service systemd-modules-load.service boot2deb-firstboot.service
+Before=lightdm.service
+ConditionPathExists=/proc/device-tree/compatible
+ConditionPathExists=!/etc/eaidk-memory.disabled
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=15min
+ExecStart=/usr/local/bin/set-memory boot

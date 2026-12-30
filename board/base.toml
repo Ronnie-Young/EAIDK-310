@@ -1,3 +1,7 @@
+# Fit each rootfs with room for first-boot writes. The installed root grows
+# to the end of the actual boot medium on first boot.
+image_size = "fit+5%"
+
 # The random build-time password stays on the temporary GitHub runner.
 # The physical owner chooses a replacement on the first local console.
 first_boot_password = "generated"
@@ -12,6 +16,10 @@ timezone = "UTC"
 # Only required & important packages plus hardware, console and network essentials.
 packages = [
     "dbus", "libpam-systemd", "sudo", "fdisk", "util-linux", "e2fsprogs",
+    # set-memory uses Bash and modprobe to initialize the ZRAM module at boot.
+    "bash", "kmod",
+    # Device migration, FAT seed flags and optional separate filesystems.
+    "python3", "rsync", "dosfstools",
     "openssh-server", "openssh-client", "ca-certificates", "curl",
     "iproute2", "iputils-ping", "usbutils", "nano", "xz-utils", "zstd",
     "locales", "keyboard-configuration", "console-setup", "tzdata",
