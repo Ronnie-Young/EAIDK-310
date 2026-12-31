@@ -239,13 +239,35 @@ class TestStorage(unittest.TestCase):
                 boot.assert_not_called()
                 self.assertIn("WRITE PLAN", self.log.getvalue())
 
+    def test_release_checksums_by_run_and_attempt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            temp = Path(folder)
+            image = temp / "eaidk-310-build-52.2-debian-13-desktop-arm64-linux-v7.4.1.img.gz"
+            image.touch()
+            record = f"{'a'*64}  {image.name}\n"
+            for wrong in ("SHA256SUMS", "SHA256SUMS-build-53.2.txt", "SHA256SUMS-build-52.1.txt"):
+                (temp / wrong).write_text(record)
+            self.assertRaises(ValueError, s.image_checksum, image)
+            # A later publish can include this image unchanged.
+            retry = temp / "SHA256SUMS-build-52.3.txt"
+            retry.write_text(record.replace("-desktop-", "-lite-"))
+            self.assertRaises(ValueError, s.image_checksum, image)
+            retry.write_text(record)
+            self.assertEqual(s.image_checksum(image), "a"*64)
+            (temp / "SHA256SUMS-build-52.2.txt").write_text(record)
+            self.assertEqual(s.image_checksum(image), "a"*64)
+            retry.write_text(f"{'b'*64}  {image.name}\n")
+            self.assertRaises(ValueError, s.image_checksum, image)
+            retry.write_text(record * 2)
+            self.assertRaises(ValueError, s.image_checksum, image)
+
     def test_fresh_image_checksum_and_layout(self):
         for ext, compressor in [("xz", lzma), ("gz", gzip)]:
-            with contextlib.ExitStack() as stack:
+            with self.subTest(ext=ext), contextlib.ExitStack() as stack:
                 temp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
-                file = temp / ("eaidk-310-ubuntu-26.04-lite-arm64-linux-v7.4.img." + ext)
+                file = temp / ("eaidk-310-build-52.1-ubuntu-26.04-lite-arm64-linux-v7.4.img." + ext)
                 file.write_bytes(compressor.compress(b"sample text"))
-                sums = temp / "SHA256SUMS"
+                sums = temp / "SHA256SUMS-build-52.2.txt"
                 sums.write_text(f"{'0'*64}  {file.name}\n")
                 self.assertRaises(ValueError, s.image_source, file, None, temp, stack)
                 sums.write_text(f"{hashlib.sha256(file.read_bytes()).hexdigest()}  {file.name}\n")
@@ -255,6 +277,13 @@ class TestStorage(unittest.TestCase):
                 stack.enter_context(patch.object(s, "run", side_effect=["ext4", s.json.dumps(table)]))
                 _, raw = s.image_source(file, None, temp, stack)
                 self.assertEqual(raw.read_bytes(), b"sample text")
+
+    def test_legacy_release_checksum(self):
+        with tempfile.TemporaryDirectory() as folder:
+            image = Path(folder) / "eaidk-310-ubuntu-26.04-lite-arm64-linux-v7.4.img.xz"
+            image.touch()
+            (image.parent / "SHA256SUMS").write_text(f"{'a'*64}  {image.name}\n")
+            self.assertEqual(s.image_checksum(image), "a"*64)
 
     def test_boot_preference_and_progress(self):
         with tempfile.TemporaryDirectory() as temp, patch.object(s.os, "sync"):

@@ -34,19 +34,20 @@ sudo set-boot status
 
 **反向迁移**时，从 eMMC 启动，插入空闲 TF 卡，运行同一工具选择 TF 卡。写卡不会重设 eMMC 的启动偏好。USB 可作系统副本，当前板级 U-Boot 缺少 USB 主机启动支持，不能直接从 USB 引导。
 
-## 以后用 TF 卡更新系统
-
-新版系统登录后用 `board-status` 核对 `Root` 和 `Image`。`Root` 显示本次根盘，`Image` 显示[镜像构建编号](first-boot.md#核对镜像和运行中的系统)。迁移会保留原镜像编号，安装工具在写入引导前核对复制到目标盘的版本文件。旧系统没有编号时仍可用 `sudo set-boot status` 核对根盘。
-
-1. **首次验证**。拔卡测试 eMMC 成功后，在 SSH 中运行 `sudo set-boot status`，核对 `Running from` 为 `eMMC`、策略为 `auto`。如果之前选过 `emmc`，可运行 `sudo set-boot auto` 并按提示确认。执行 `sudo poweroff`，关机断电后插回原卡，不按按键上电。重新登录，确认 `Running from` 为 `TF`。迁移会复制主机名、账户和 SSH 密钥，单凭登录界面无法区分两套系统。
-2. **试用新版**。把兼容本板的新版整盘镜像写到备用 TF 卡。正常关机、断电、插卡后上电即可。卡上的系统版本可以不同，前提是现有 eMMC 引导能识别卡上的分区、启动配置和内核。全新镜像请按[首次登录](first-boot.md#开机与登录)操作。进入 SSH 后先核对 `sudo set-boot status` 中的根盘。若仍是 eMMC，先排查卡和启动顺序，不要继续安装。
-3. **决定是否替换 eMMC**。只试用时，关机断电后取卡即可回到原系统。决定安装新版时，先备份 eMMC 上的数据。从已经验证的 TF 系统再次运行 `sudo install-system --plan`，选择迁移当前系统到 eMMC，保留 `auto`。正式执行 `sudo install-system` 会清空 eMMC，旧数据不会自动合并。
-
-只插入新卡不会更新 eMMC 的引导程序，也不会触发自动重装。若 TF 内核已启动却无法联网或登录，U-Boot 无法接管回退。关机断电后取卡，再从 eMMC 启动。若 eMMC 引导自身出错，可用已验证的启动卡和 [MASKROM、RESET](first-boot.md#开机与登录)恢复。
+迁移会保留原镜像编号、主机名和账户。在 SSH 中运行 `board-status`，用 `Root` 区分实际根盘，用 `Image` 核对[镜像构建编号](first-boot.md#核对镜像和运行中的系统)。日常软件包更新使用 [APT](first-boot.md#日常软件包更新)。
 
 ## 全新安装
 
-选择 `2 Clean Release`。从[本项目的同一次发布](https://github.com/Ronnie-Young/EAIDK-310/releases)下载一个原名 `.img.xz` 或 `.img.gz` 和 `SHA256SUMS`，放在同一目录，输入镜像的绝对路径。仅使用可信来源的配套文件。工具核对 SHA-256，解压并只读挂载原始系统，沿用下方的目标布局。当前账户、SSH 密钥和应用不会迁入。
+选择 `2 Clean Release`，将一份完整的镜像安装到另一块盘。**目标盘会被清空。** 从[同一次发布](https://github.com/Ronnie-Young/EAIDK-310/releases)下载原名 `.img.xz` 或 `.img.gz` 和对应的校验文件，放在同一目录，输入镜像的绝对路径。以下是同目录的文件示例。
+
+~~~text
+eaidk-310-build-5.1-ubuntu-26.04-lite-arm64-linux-v7.4.img.xz
+SHA256SUMS-build-5.1.txt
+~~~
+
+仅使用可信来源的配套文件。新版工具按完整文件名查找校验记录，允许[部分重跑](first-boot.md#核对镜像和运行中的系统)后的发布包含同次运行的早期镜像。找不到匹配记录或校验值冲突时会停止。旧版无编号的镜像仍搭配原来的 `SHA256SUMS`。旧版 `install-system` 不能识别新文件名。
+
+校验通过后，工具解压并只读挂载原始系统，沿用下方的目标布局。当前账户、SSH 密钥和应用不会迁入。
 
 **迁移当前系统**保留已经修改过的密码。**全新安装**按所选 Release 的说明首次登录。新版可在可信隔离网络用 SSH 强制改密，Desktop 也可在图形界面改密，详见[开机与登录](first-boot.md#开机与登录)。
 
@@ -104,18 +105,7 @@ swapon --show
 
 若 eMMC 优先且需要临时进卡，在 TF 卡的 `B2D-SEED` FAT 分区根目录创建空文件 `RESCUE.TF`，再插卡启动。移除此文件即可恢复 eMMC 上保存的偏好。维护完成后妥善保管启动卡。
 
-### 保留原厂系统的兼容卡实验
-
-原厂 eMMC 通常有 `uboot`、`trust`、`boot_linux`、`rootfs` 四个分区。看到这种布局时，当前源码的 `sudo set-boot status` 会说明当前根盘和原厂限制。`set-boot tf` 会在写盘前停止，不能靠创建一个同名标志文件改变原厂启动顺序。旧版的 `No unmounted project seed partition` 在这种情况下也发生在写入之前。请勿只改原厂 `extlinux.conf` 的 `root=`，那样仍会加载原厂 4.4 内核和设备树。
-
-[板级启动记录](../hardware/device-ref/rk3328/boot-firmware.md#boot-chains)显示，原厂 miniloader 会在卡上查找 `uboot` 和 `trust`。下面的[独立工作流](../.github/workflows/factory-tf.yml)基于这条路径，尚未在实板验证。它不发布 Release，不改已有附件，也不写接入的介质。
-
-1. 在 GitHub Actions 选择 **EAIDK-310 · Experimental TF for factory eMMC**，手动选择一个系统。它只复制最近发布的匹配镜像，包含预发布版。需要当前源码中的用户空间功能时，先完成常规四版构建和发布。
-2. 下载本次运行的 `experimental-tf-…` 产物，解开下载的 ZIP。在解压目录用 `shasum -a 256 -c SHA256SUMS` 校验。只把带 `-factory-tf.img.xz` 后缀的整盘镜像写入**另一张可清空的 TF 卡**。保留已能启动的原卡，勿将实验镜像写到 eMMC。
-3. 正常关机、断电，换上备用卡、接网线，不按任何按键上电。通过 SSH 登录后检查 `findmnt -no SOURCE /`、`lsblk -o NAME,SIZE,PARTLABEL,MOUNTPOINTS` 和 `df -h /`。根盘应是 TF，卡上应有两个新增分区。再试一次正常重启。全新写卡会生成新的 SSH 主机密钥，遇到身份变化警告先核对设备。
-4. 如果仍进 Fedora 或无法启动，关机断电后取出备用卡。使用原来的卡和 [MASKROM、RESET](first-boot.md#开机与登录) 启动。拔掉卡时原厂引导仍可用。兼容卡没有给原厂固件增加 `set-boot` 支持，也无法保证有故障的卡自动回退。
-
-转换仅在 GitHub 运行器上操作临时文件。工具核对原始校验表和分区布局，从同一镜像的 FIT 提取 U-Boot 及其控制设备树，按 FIT 装载地址重新封装，使用项目锁定的 BL31。第 3、4 项 GPT 记录分别使用原来空闲的 4～8 MiB 和 11～15 MiB。保留第 1 项种子区、第 2 项根盘及其 PARTUUID、32 KiB 处的加载器和 8 MiB 处的 FIT。流程会检查空闲区和回读结果，并在稀疏文件上模拟首启扩容。任何检查失败都不会上传镜像。此布局仅供整卡测试，`install-system` 新建的是标准布局，不能复制这两个实验入口。
+原厂 eMMC 通常有 `uboot`、`trust`、`boot_linux`、`rootfs` 四个分区。看到这种布局时，`sudo set-boot status` 会说明当前根盘和原厂限制。`set-boot tf` 会在写盘前停止。请勿只改原厂 `extlinux.conf` 的 `root=`，那样仍会加载原厂 4.4 内核和设备树。
 
 ## 可选的源卡格式化
 

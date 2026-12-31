@@ -4,13 +4,19 @@
 
 ## 校验与写卡
 
-1. 在同一次 [Release](https://github.com/Ronnie-Young/EAIDK-310/releases) 按发行版和 `lite` / `desktop` 选一份 `.img.xz` 或 `.img.gz`，下载该镜像与 `SHA256SUMS`。每次使用独立目录。
-2. 进入该目录。如果只下载了镜像，在 macOS 上运行第一条命令，在 Linux 上运行第二条。应看到镜像校验通过。
+1. 在同一次 [Release](https://github.com/Ronnie-Young/EAIDK-310/releases) 下载所需的 `.img.xz` 或 `.img.gz` 和该次发布的 `SHA256SUMS-build-运行序号.尝试次数.txt`。保留原文件名，放在同一目录。
+2. 进入下载目录，把下面两处文件名换成实际下载的文件名。第一个例子适用于 macOS，第二个适用于 Linux。确认所选文件显示 `OK` 后再写卡。
 
-   ```bash
-   grep -F "  $(basename eaidk-310-*.img.*)" SHA256SUMS | shasum -a 256 -c -
-   sha256sum -c SHA256SUMS --ignore-missing
-   ```
+   ~~~bash
+   image=eaidk-310-build-5.1-ubuntu-26.04-lite-arm64-linux-v7.4.img.xz
+   sums=SHA256SUMS-build-5.1.txt
+
+   # macOS
+   grep -F "  $image" "$sums" | shasum -a 256 -c -
+
+   # Linux
+   grep -F "  $image" "$sums" | sha256sum -c -
+   ~~~
 
 3. 用支持相应压缩格式的镜像写卡工具写入一张空闲的 microSD。也可以先解压再写入整张卡。**写卡会清空选中的设备。** 请按容量和设备名称核对。先从卡启动验证，之后可按需[安装到 eMMC](emmc.md)。
 
@@ -20,7 +26,7 @@
 
 1. 断电插入写好的 TF 卡，接好 RJ45 网线，使用 5 V Micro-USB 供电。无屏首次使用无需 HDMI、键鼠、串口或额外配置文件。
 2. **eMMC 仍有原厂引导时**，按住靠近 USB 接口的 **MASKROM**，按下并松开 **RESET**，再松开 **MASKROM**。松开 RESET 时一定要继续按住 MASKROM。不要按 RECOVER。有串口时可等出现文字后再松开 MASKROM。此操作保留 eMMC 的内容。使用原厂引导期间，每次重新启动都可能要重复。详见[实测按键顺序](../hardware/device-ref/rk3328/eaidk-310/hardware-reference.md#starting-from-a-card-with-the-emmc-in-place)。
-3. **已把本项目引导装到 eMMC 时**，默认自动尝试 TF 卡，再尝试 eMMC。保持 `auto` 即可[插卡更新、拔卡启动 eMMC](emmc.md#以后用-tf-卡更新系统)。若曾设置 eMMC 优先，可在当前系统中用 [`sudo set-boot auto`](emmc.md#启动顺序) 恢复。若已启动某个内核，网络或登录失败不会自动切换系统。
+3. **已把本项目引导装到 eMMC 时**，默认先尝试 TF 卡，再尝试 eMMC。若曾设置 eMMC 优先，可用 [`sudo set-boot auto`](emmc.md#启动顺序) 恢复默认顺序。若已启动某个内核，网络或登录失败不会自动切换系统。
 4. 等待首次扩容和 SSH 主机密钥生成。当前源码构建的镜像用 Avahi 在局域网发布主机名。支持 mDNS 的电脑可将下表中的 `IP` 换成 `eaidk-310.local`，或在路由器的有线设备和 DHCP 租约中找板子。使用多块同名板时可在各自首次开机前给 `B2D-SEED` 的 `seed.txt` 添加不同的 `hostname=`，例如 `hostname=eaidk-lab-1`。地址随之变为 `eaidk-lab-1.local`。
 
 ### SSH 登录与首次改密
@@ -35,7 +41,7 @@
 1. SSH 提示输入密码时，输入初始密码。终端不回显密码字符。
 2. 看到 `Current password:` 或旧密码提示时，再输入一次初始密码。
 3. 在 `New password:` 和 `Retype new password:` 分别输入同一个新的强密码。不要在其他设备复用。
-4. 改密后 SSH 可能断开。用同一命令和新密码重连。`sudo` 使用新密码。镜像禁止 SSH 空密码和 root 直接登录。
+4. 改密后 SSH 可能断开。用同一命令和新密码重连。新镜像使用经典 `sudo`，输入新密码时不显示星号。镜像禁止 SSH 空密码和 root 直接登录。
 
 四版使用[共用的过期策略](../board/base.toml)和各发行版的公开初始口令配置（[Ubuntu](../ubuntu/26.04/base.toml)、[Debian](../debian/13/base.toml)）。镜像制作时就标记密码已过期，系统不会在下次启动时重新写入初始密码。只在首次登录时修改一次。按[迁移方式](emmc.md)复制已有系统会保留你设置的密码。
 
@@ -62,9 +68,9 @@
 | 当前发行版和正在运行的内核 | `cat /etc/os-release` 和 `uname -r` |
 | 当前根盘 | `board-status` 的 `Root` 行，或 `sudo set-boot status` 的 `Running from` |
 
-编号使用 [GitHub Actions 的运行序号和尝试次数](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)。`#5.1` 是第 5 次运行的第 1 次尝试，重跑生成的镜像为 `#5.2`。只重跑失败任务时，下载表里各镜像的尝试次数可能不同。请同时核对编号、Ubuntu 或 Debian、Lite 或 Desktop。镜像文件名保持兼容旧版 `install-system`，不同 Release 请分目录保存。
+文件名中的 `build-5.1` 对应 `Image` 行的 `#5.1`。两个数字分别是 [GitHub Actions 的运行序号和尝试次数](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)。第 5 次运行重新构建的镜像会标成 `build-5.2`。若只重跑部分任务，未重建的镜像仍是 `build-5.1`。校验清单按发布时的编号命名，例如 `SHA256SUMS-build-5.2.txt` 可以同时列出这两种文件。
 
-`IMAGE_VERSION` 随原始镜像保留。更新软件包、升级内核或把系统从 TF 迁到 eMMC 都不会改变它。旧镜像没有这项记录，复制新工具后会显示 `build number unavailable`。如果保留了原始压缩文件，可以对照对应 Release 的 `SHA256SUMS` 核验。仅凭发行版和内核版本无法确定构建编号。
+`IMAGE_VERSION` 标识最初刷入的镜像。APT 更新软件包、从 TF 迁移到 eMMC 都不会改变它。核对时还要看发行版和 Lite 或 Desktop。
 
 ## 无屏启动排查
 
@@ -90,58 +96,16 @@ sudo journalctl -b -u eaidk-lan-leds.service --no-pager
 
 仍无法判断实际启动位置时，可选用 **3.3 V TTL 串口**，UART2，1500000 波特，8N1，无流控，接法见[板卡资料](../hardware/)。`U-Boot SPL 2026.10` 表示本项目使用的引导版本，`U-Boot 2017.09` 通常是原厂引导。只凭没有 IP 无法区分引导、内核和网络故障。登录后用 `findmnt -no SOURCE /` 和 `lsblk -o NAME,SIZE,MODEL,MOUNTPOINTS` 核对实际根盘。
 
-## 更新现有系统的工具
+## 日常软件包更新
 
-适用于已经能从 TF 或 eMMC 启动、正常登录 SSH 且具有本项目存储工具的镜像。下列命令只更新当前运行系统的工具和网络服务，不重新分区、不重写引导，也不会给旧系统补写新的镜像编号。要让以后插卡更新时自动优先 TF，请看[首次迁移到 eMMC](emmc.md#从-tf-卡迁到-emmc)。
-
-先在有当前源码的电脑上，进入本仓库根目录。替换示例中的用户名和 IP。以下操作会在板子主目录新建一个传输目录，若已存在请换一个空目录。
+在运行中的 Ubuntu 或 Debian 上使用 APT。确认拟更新的软件包后再继续。
 
 ~~~bash
-board=ubuntu@192.0.2.10
-(
-  set -e
-  cd board/devices/eaidk-310/overlay
-  ssh "$board" 'mkdir -m 700 ~/eaidk-update'
-  scp usr/local/bin/board-status usr/local/lib/eaidk-310/{lan-leds,storage.py} \
-    etc/profile.d/40-eaidk-310.sh etc/systemd/system/eaidk-lan-leds.service \
-    etc/udev/rules.d/85-eaidk-lan-leds.rules "${board}:eaidk-update/"
-)
+sudo apt update
+sudo apt upgrade
 ~~~
 
-然后在板子的 SSH 窗口中执行。`install -b` 会为已有的同名文件留一份备份。这里不用重启整机，重新登录即可查看摘要。
-
-~~~bash
-(
-  set -e
-  cd ~/eaidk-update
-  sudo install -b -m 755 board-status /usr/local/bin/
-  sudo install -b -m 755 lan-leds /usr/local/lib/eaidk-310/
-  sudo install -b -m 644 storage.py /usr/local/lib/eaidk-310/
-  sudo install -b -m 644 40-eaidk-310.sh /etc/profile.d/
-  sudo install -b -m 644 eaidk-lan-leds.service /etc/systemd/system/
-  sudo install -b -m 644 85-eaidk-lan-leds.rules /etc/udev/rules.d/
-  sudo systemctl daemon-reload
-  sudo udevadm control --reload-rules
-  sudo systemctl start eaidk-lan-leds.service
-  board-status
-  sudo set-boot status
-)
-~~~
-
-若希望通过 `.local` 名字找到板子，可安装并启用 [Avahi](https://manpages.debian.org/trixie/avahi-daemon/avahi-daemon.conf.5.en.html)。需要能访问发行版软件源。
-
-~~~bash
-sudo apt-get update && sudo apt-get install --no-install-recommends avahi-daemon
-sudo systemctl enable --now avahi-daemon.service
-~~~
-
-Ubuntu 26.04 使用 [sudo-rs](https://ubuntu.com/os/docs/latest/how-to/security/user-management/) 时，提示符和星号反馈可能与传统实现不同。新镜像在构建时选择经典 sudo，明确关闭 `pwfeedback`，用户仍需输入自己的密码。已有 Ubuntu 系统可用下列命令选择已安装的传统实现并验证。Debian 无需切换。保留当前 SSH 会话，另开终端确认管理命令可用。
-
-~~~bash
-sudo update-alternatives --set sudo /usr/bin/sudo.ws
-sudo -k
-sudo -v
-~~~
+APT 只处理已配置软件源提供的软件包。项目自编的内核、U-Boot 和板级脚本不会随 GitHub Release 自动替换。日常更新无需运行 `install-system`，该工具会清空选中的目标盘。
 
 ## 第 2、3 版旧镜像
 

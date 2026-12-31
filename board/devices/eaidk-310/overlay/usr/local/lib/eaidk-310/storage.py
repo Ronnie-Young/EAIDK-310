@@ -382,7 +382,7 @@ def show_boot_order(work, items, current):
             print("  TF override unknown. RESCUE.TF on the card's first partition forces TF first.")
         else:
             print("  With this card, TF first (RESCUE.TF overrides eMMC)." if rescue else
-                  "  With this card, eMMC first. Use sudo set-boot auto for TF updates.")
+                  "  With this card, eMMC first. Use sudo set-boot auto to try TF first.")
     else:
         print("  With a bootable TF inserted, U-Boot tries TF first. No button needed.")
 
@@ -412,7 +412,7 @@ def boot_menu(work, choice):
         print("  Factory-style eMMC layout. No project boot preference is stored here.")
         if src.kind == "TF":
             print("  The current root is already on TF. The factory loader may still start Fedora next time.")
-            print("  For future TF updates without buttons, preview with sudo install-system --plan.")
+            print("  Preview migration with sudo install-system --plan.")
             print("  Choose eMMC and auto (TF first). Actual installation erases the entire eMMC.")
         print("  To boot TF manually, hold MASKROM, press and release RESET, then release MASKROM.")
         if choice in (None, "status"):
@@ -437,17 +437,41 @@ def boot_menu(work, choice):
     show_boot_order(work, disks(), saved)
 
 
+def image_checksum(path):
+    match = re.fullmatch(
+        r"eaidk-310-(?:build-([1-9][0-9]*)\.([1-9][0-9]*)-)?"
+        r"(?:debian-13|ubuntu-26\.04)-(?:lite|desktop)-arm64-linux-v[0-9.]+\.img\.(?:xz|gz)",
+        path.name)
+    require(match and path.is_file(), "Select one original project .img.xz or .img.gz file.")
+    # A later publishing attempt may include an unchanged image from this run.
+    run_number, attempt = match.groups()
+    if run_number:
+        manifests = []
+        for manifest in path.parent.glob(f"SHA256SUMS-build-{run_number}.*.txt"):
+            published = re.fullmatch(rf"SHA256SUMS-build-{run_number}\.([1-9][0-9]*)\.txt", manifest.name)
+            if published and int(published[1]) >= int(attempt):
+                manifests.append(manifest)
+    else:
+        manifests = [path.parent / "SHA256SUMS"]
+    digests = set()
+    for manifest in manifests:
+        require(manifest.is_file() and not manifest.is_symlink() and manifest.stat().st_size <= 65536,
+                "Invalid checksum file: " + manifest.name)
+        rows = [line.split() for line in manifest.read_text().splitlines()]
+        matches = [row[0] for row in rows if len(row) == 2 and row[1] in (path.name, "./" + path.name)]
+        if matches:
+            require(len(matches) == 1 and re.fullmatch(r"[0-9a-f]{64}", matches[0]),
+                    "Invalid checksum record in " + manifest.name)
+            digests.add(matches[0])
+    require(len(digests) == 1, "Expected one matching SHA-256. Put the Release checksum file beside the image.")
+    return digests.pop()
+
+
 def image_source(path, scratch, work, stack):
     """Trust only the chosen Release bundle. Never execute the image's code."""
     stage("Opening the selected Release and matching its checksum record")
     path = path.resolve(strict=True)
-    require(path.is_file() and re.fullmatch(
-        r"eaidk-310-(debian-13|ubuntu-26\.04)-(lite|desktop)-arm64-linux-v[0-9.]+\.img\.(xz|gz)",
-        path.name), "Select one original project .img.xz or .img.gz file.")
-    sums = (path.parent / "SHA256SUMS").read_text().splitlines()
-    digests = [s.split()[0] for s in sums if len(s.split()) == 2 and
-               s.split()[1] in {path.name, "./" + path.name}]
-    require(len(digests) == 1, "No unique checksum for the selected image.")
+    expected = image_checksum(path)
     stage("Checking the Release SHA-256")
     meter = Meter("Read", path.stat().st_size)
     digest = hashlib.sha256()
@@ -456,7 +480,7 @@ def image_source(path, scratch, work, stack):
             digest.update(chunk)
             meter.update(stream.tell())
         meter.update(stream.tell(), True)
-    require(digest.hexdigest() == digests[0], "Image checksum mismatch.")
+    require(digest.hexdigest() == expected, "Image checksum mismatch.")
     scratch = (scratch or path.parent).resolve(strict=True)
     require(run("findmnt", "-nro", "FSTYPE", "-T", scratch) not in ("tmpfs", "ramfs"),
             "Use a disk-backed scratch directory, not RAM.")
@@ -483,7 +507,7 @@ def image_source(path, scratch, work, stack):
                 output.write(chunk)
                 step.update(source.tell())
             step.update(source.tell(), True)
-    require(verified.hexdigest() == digests[0], "Image changed during decompression.")
+    require(verified.hexdigest() == expected, "Image changed during decompression.")
     stage("Checking the image GPT and mounting the source read-only")
     table = json.loads(run("sfdisk", "--json", raw))["partitiontable"]
     parts = table["partitions"]
@@ -685,10 +709,6 @@ def show_plan(src, target, root, parts, sizes, ramtmp, retire, priority):
     print("  /tmp        ", f"tmpfs cap {ramtmp} MiB" if ramtmp else "separate ext4" if "tmp" in roles else "system default")
     print("  Swap        ", "ZRAM + dedicated swap" if "swap" in roles else "managed by set-memory")
     print("  Boot order  ", boot_order(priority) if target.kind == "eMMC" else "existing eMMC policy unchanged")
-    if target.kind == "eMMC" and priority == "auto":
-        print("  Updates     Insert a bootable TF before power-on. Remove it to boot eMMC.")
-    elif target.kind == "eMMC":
-        print("  Updates     Use sudo set-boot auto or put RESCUE.TF on the TF seed for TF first.")
     print("  Source      ", "keep, offer TF formatting AFTER a successful eMMC boot" if retire else "keep unchanged")
     if target.kind == "USB":
         print("  USB is a portable copy. This U-Boot cannot boot it directly.")
@@ -815,7 +835,7 @@ def install(args, work, stack):
                 require(path.startswith(("/dev/", "/mnt/", "/media/", "/run/")) or path in ("/mnt", "/media", "/dev"),
                         "Additional mount needs separate backup: " + path)
     else:
-        selected = Path(ask("Path to .img.xz or .img.gz beside SHA256SUMS")).expanduser()
+        selected = Path(ask("Path to .img.xz or .img.gz beside its Release checksum file")).expanduser()
         root, raw = image_source(selected, args.scratch, work, stack)
         print("  New installation from", clean(selected.name))
     stage("Validating the EAIDK-310 system, boot area and source configuration")

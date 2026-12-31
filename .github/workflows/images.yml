@@ -124,7 +124,7 @@ jobs:
       - name: Retain verified image and build records in Actions
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
-          name: verified-${{ matrix.distribution }}-${{ matrix.edition }}-${{ github.run_id }}
+          name: verified-build-${{ github.run_number }}-${{ matrix.distribution }}-${{ matrix.edition }}-${{ github.run_id }}
           path: out/
           if-no-files-found: error
           compression-level: 0
@@ -143,10 +143,10 @@ jobs:
       - name: Collect four verified bundles
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
         with:
-          pattern: verified-*-*-${{ github.run_id }}
+          pattern: verified-build-${{ github.run_number }}-*-*-${{ github.run_id }}
           merge-multiple: true
           path: out
-      - name: Verify all records and publish four images plus SHA256SUMS
+      - name: Verify all records and publish four images and their checksums
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -157,11 +157,27 @@ jobs:
         run: |
           set -euo pipefail
           [[ "$KERNEL" =~ ^v7\.4(\.[1-9][0-9]{0,2})?$ && "$COMPRESSION" =~ ^(gz|xz)$ ]]
+          shopt -s nullglob
+          release_version="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+          sums="SHA256SUMS-build-$release_version.txt"
           images=()
           details=()
           for distro in ubuntu-26.04 debian-13; do
             for edition in lite desktop; do
-              name="eaidk-310-$distro-$edition-arm64-linux-$KERNEL"
+              # A partial retry may reuse images produced by earlier attempts.
+              records=(eaidk-310-build-"$GITHUB_RUN_NUMBER".*-"$distro-$edition-arm64-linux-$KERNEL.release")
+              if (( ${#records[@]} != 1 )); then
+                echo "Expected one image record for $distro $edition in run #$GITHUB_RUN_NUMBER" >&2
+                exit 1
+              fi
+              name=${records[0]%.release}
+              version=$(sed -n 's/^IMAGE_VERSION=//p' "$name.release")
+              if [[ ! "$version" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ ||
+                    "$name" != "eaidk-310-build-$version-$distro-$edition-arm64-linux-$KERNEL" ]] ||
+                 (( ${version#*.} > GITHUB_RUN_ATTEMPT )); then
+                echo "Wrong image version in $name.release for build #$release_version" >&2
+                exit 1
+              fi
               # Verify the full Actions bundle. Only the disk image goes to Releases.
               sha256sum -c "$name.sha256"
               image="$name.img.$COMPRESSION"
@@ -169,12 +185,6 @@ jobs:
               images+=("$image")
               bytes=$(python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["image"]["image_bytes"])' < "$name.provenance.toml")
               [[ "$bytes" =~ ^[1-9][0-9]*$ ]]
-              # A retry of only failed jobs can reuse images built in an earlier attempt.
-              version=$(sed -n 's/^IMAGE_VERSION=//p' "$name.release")
-              if [[ ! "$version" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ || "$version" != "$GITHUB_RUN_NUMBER".* ]]; then
-                echo "Wrong image version in $name.release for run #$GITHUB_RUN_NUMBER" >&2
-                exit 1
-              fi
               grep -Fxq "GIT_COMMIT=$GITHUB_SHA" "$name.release"
               grep -Fxq "BUILD_URL=$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" "$name.release"
               grep -Fxq "KERNEL=$KERNEL" "$name.release"
@@ -186,7 +196,7 @@ jobs:
             done
           done
           (( ${#images[@]} == 4 ))
-          sha256sum "${images[@]}" > SHA256SUMS
+          sha256sum "${images[@]}" > "$sums"
           tag="eaidk-310-$KERNEL-${GITHUB_RUN_ID}.${GITHUB_RUN_ATTEMPT}"
           assets="$GITHUB_SERVER_URL/$GH_REPO/releases/download/$tag"
           cat > NOTES.md <<EOF
@@ -197,8 +207,9 @@ jobs:
           | Ubuntu 26.04 LTS | [Lite (${details[0]})]($assets/${images[0]}) | [Desktop (${details[1]})]($assets/${images[1]}) |
           | Debian 13 | [Lite (${details[2]})]($assets/${images[2]}) | [Desktop (${details[3]})]($assets/${images[3]}) |
 
-          Choose one image and verify it with [SHA256SUMS]($assets/SHA256SUMS).
-          Match the image number (run.attempt) with \`board-status --version\` or \`/etc/eaidk-release\` after login.
+          Verify your download with [$sums]($assets/$sums).
+          Each filename includes the build number (run.attempt) shown by \`board-status --version\` after login.
+          Images reused on a partial retry keep their original number.
           Sizes are uncompressed, rounded up to MiB. The root filesystem grows to fill the boot medium on first boot.
 
           Linux $KERNEL · Board trim $TRIM_KERNEL · U-Boot v2026.10 · $COMPRESSION · English / UTC
@@ -223,12 +234,12 @@ jobs:
           Desktop also supports changing it in the graphical login screen. Both methods share one account.
           See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
           [Installing to eMMC]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/emmc.md) erases the entire target.
-          Keep the default \`auto\` to boot a compatible microSD for updates without buttons.
+          Keep the default \`auto\` to try a bootable microSD first.
           With the card removed, the board starts from eMMC. Check the running disk with \`sudo set-boot status\`.
 
           [Source]($GITHUB_SERVER_URL/$GH_REPO/tree/$GITHUB_SHA) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) · [Third-party notices]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/THIRD_PARTY.md)
           EOF
           gh release create "$tag" --target "$GITHUB_SHA" --prerelease \
-            --title "EAIDK-310 · Ubuntu 26.04 & Debian 13 · Linux $KERNEL · #$GITHUB_RUN_NUMBER" \
-            --notes-file NOTES.md "${images[@]}" SHA256SUMS
+            --title "EAIDK-310 · Ubuntu 26.04 & Debian 13 · Linux $KERNEL · #$release_version" \
+            --notes-file NOTES.md "${images[@]}" "$sums"
           printf '[Release %s](%s/%s/releases/tag/%s)\n' "$tag" "$GITHUB_SERVER_URL" "$GH_REPO" "$tag" >> "$GITHUB_STEP_SUMMARY"

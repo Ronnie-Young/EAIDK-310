@@ -1,4 +1,4 @@
-"""Check the TF update path in the board patch and optionally a packaged image."""
+"""Check the TF/eMMC boot order in the board patch and optionally a packaged image."""
 from pathlib import Path
 import subprocess
 import sys

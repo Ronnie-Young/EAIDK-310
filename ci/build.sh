@@ -30,7 +30,8 @@ target() {
     lock="$overlay/recipes/$recipe.lock"
     artifacts="$builder/build/$recipe/artifacts"
     base="eaidk-310-$suite"
-    stem="eaidk-310-$DISTRO-$version-$EDITION-arm64-linux-$KERNEL"
+    image_version="$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+    stem="eaidk-310-build-$image_version-$DISTRO-$version-$EDITION-arm64-linux-$KERNEL"
 }
 target
 export CARGO_BUILD_JOBS="$JOBS" GIT_TERMINAL_PROMPT=0
@@ -55,7 +56,7 @@ b2d() {
 image_release() {
     [[ $GITHUB_RUN_NUMBER =~ ^[1-9][0-9]*$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]*$ &&
        $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || return 1
-    printf 'IMAGE_VERSION=%s.%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT"
+    printf 'IMAGE_VERSION=%s\n' "$image_version"
     printf 'ID=%s\nVERSION_ID=%s\nVARIANT_ID=%s\n' "$DISTRO" "$version" "$EDITION"
     printf 'KERNEL=%s\nTRIM_KERNEL=%s\nGIT_COMMIT=%s\n' "$KERNEL" "$TRIM_KERNEL" "$GITHUB_SHA"
     printf 'BUILD_URL=%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
