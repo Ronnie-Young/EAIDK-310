@@ -1,0 +1,59 @@
+name: EAIDK-310 · Experimental TF for factory eMMC
+
+on:
+  workflow_dispatch:
+    inputs:
+      image:
+        description: "Latest release image to copy for a spare TF card (no release changes)"
+        required: true
+        type: choice
+        default: ubuntu-26.04-lite
+        options: [ubuntu-26.04-lite, ubuntu-26.04-desktop, debian-13-lite, debian-13-desktop]
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    # Rockchip's existing packaging tools run on x86-64. No kernel or U-Boot build.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Install image inspection tools and test the reserved space
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends device-tree-compiler u-boot-tools fdisk gdisk xz-utils
+          python3 -IB tests/factory-tf.py
+      - name: Download a single original image and its checksums
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VARIANT: ${{ inputs.image }}
+        run: |
+          set -euo pipefail
+          [[ "$VARIANT" =~ ^(ubuntu-26\.04|debian-13)-(lite|desktop)$ ]]
+          # The regular publisher creates pre-releases, which "latest" omits.
+          tag=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,createdAt,isDraft |
+            jq -er '[.[] | select(.isDraft == false and (.tagName | startswith("eaidk-310-v7.4-") or startswith("eaidk-310-v7.4.")))] | max_by(.createdAt).tagName')
+          [[ "$tag" =~ ^eaidk-310-v7\.4(\.[0-9]+)?-[0-9]+\.[0-9]+$ ]]
+          echo "Source release $tag"
+          gh release download "$tag" --repo "$GITHUB_REPOSITORY" --dir original \
+            -p "eaidk-310-$VARIANT-arm64-linux-v7.4*.img.*" -p SHA256SUMS
+      - name: Package a copy with the extra vendor boot partitions
+        run: |
+          set -euo pipefail
+          source ci/upstream.env
+          git init -q rkbin
+          git -C rkbin fetch --no-tags --depth=1 https://github.com/rockchip-linux/rkbin.git "$RKBIN_REV"
+          git -C rkbin checkout -q --detach FETCH_HEAD
+          [[ "$(git -C rkbin rev-parse HEAD)" == "$RKBIN_REV" ]]
+          python3 -IB ci/factory-tf.py
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: experimental-tf-${{ inputs.image }}-${{ github.run_id }}
+          path: experimental/
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 5

@@ -1,0 +1,9 @@
+[Unit]
+Description=Bind the EAIDK-310 RJ45 LEDs to the onboard Ethernet port
+After=systemd-udev-trigger.service systemd-modules-load.service
+ConditionPathExists=/proc/device-tree
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/eaidk-310/lan-leds
+TimeoutStartSec=15s

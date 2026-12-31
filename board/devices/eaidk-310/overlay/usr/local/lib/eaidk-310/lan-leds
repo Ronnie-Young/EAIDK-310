@@ -1,0 +1,37 @@
+#!/bin/sh
+# The RJ45 LEDs are GPIOs, independent of the PHY and of DHCP/SSH.
+set -eu
+PATH=/usr/sbin:/usr/bin:/sbin:/bin
+sys=/sys
+modprobe ledtrig-netdev
+leds=$sys/class/leds
+# Udev renames eth0 (normally to end0). Wait for both GPIO LEDs and the
+# actual port, including the case where the LED driver probes last.
+for _ in $(seq 1 40); do
+    for port in "$sys"/bus/platform/devices/ff550000.ethernet/net/*; do
+        [ -e "$port" ] || continue
+        [ -e "$leds/green:lan/trigger" ] && [ -e "$leds/yellow:lan/trigger" ] || continue
+        name=${port##*/}
+        for led in green:lan yellow:lan; do
+            dir="$leds/$led"
+            echo netdev > "$dir/trigger"
+            echo "$name" > "$dir/device_name"
+            if [ "$led" = green:lan ]; then
+                echo 0 > "$dir/rx"
+                echo 0 > "$dir/tx"
+                echo 1 > "$dir/link"
+            else
+                echo 0 > "$dir/link"
+                echo 1 > "$dir/rx"
+                echo 1 > "$dir/tx"
+            fi
+        done
+        if [ -e "$port" ]; then
+            echo "RJ45 on $name: green link, yellow RX/TX"
+            exit 0
+        fi
+    done
+    sleep 0.25
+done
+echo "Onboard Ethernet or LAN LEDs unavailable" >&2
+exit 1

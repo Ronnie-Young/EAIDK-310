@@ -2,11 +2,12 @@
 # Only called by the GitHub-hosted ARM64 verify job, in new mount, PID and
 # network namespaces. Never start sshd on the runner's network or on the board.
 set -euo pipefail
-[[ $# == 4 && $EUID == 0 && $$ == 1 && $(uname -m) == aarch64 ]]
+[[ $# == 5 && $EUID == 0 && $$ == 1 && $(uname -m) == aarch64 ]]
 [[ $4 =~ ^net:\[[0-9]+\]$ && $(readlink /proc/self/ns/net) != "$4" ]]
 scratch=$1
 account=$2
 edition=$3
+version=$5
 root=$scratch/root
 image=$scratch/test.img
 [[ $account == ubuntu || $account == debian ]]
@@ -19,6 +20,8 @@ offset=$(sfdisk --json "$image" | jq -er '
     (.partitions | max_by(.start).start) * .sectorsize')
 [[ $offset =~ ^[1-9][0-9]*$ ]]
 mount -t ext4 -o "loop,offset=$offset" "$image" "$root"
+[[ -f $root/etc/eaidk-release && ! -L $root/etc/eaidk-release ]]
+cmp "$scratch/expected-release" "$root/etc/eaidk-release"
 [[ -f $root/etc/ssh/sshd_config.d/50-eaidk-310.conf ]]
 [[ ! -e $root/usr/local/lib/eaidk-310/enroll.sh ]]
 [[ ! -e $root/etc/systemd/system/lightdm.service.d/20-console-enrollment.conf ]]
@@ -55,6 +58,15 @@ if [[ $edition == desktop ]]; then
     echo 'PASS graphical target, LightDM greeter and PAM configuration'
 fi
 target systemctl is-enabled --quiet ssh.service || target systemctl is-enabled --quiet ssh.socket
+target systemctl is-enabled --quiet avahi-daemon.service
+[[ -x $root/usr/local/lib/eaidk-310/lan-leds && -x $root/usr/local/bin/board-status ]]
+target /usr/local/bin/board-status --version | grep -F "Image    #$version  |"
+if [[ $account == ubuntu ]]; then
+    target test /usr/bin/sudo -ef /usr/bin/sudo.ws
+fi
+target visudo -cq
+grep -Fxq 'Defaults !pwfeedback' "$root/etc/sudoers.d/zz-eaidk-terminal"
+[[ $(stat -c %a "$root/etc/sudoers.d/zz-eaidk-terminal") == 440 ]]
 target ssh-keygen -A
 effective=$(target /usr/sbin/sshd -T)
 for setting in 'usepam yes' 'passwordauthentication yes' 'permitemptypasswords no' 'permitrootlogin no'; do
@@ -73,12 +85,12 @@ done
 
 # Only the two freshly built demo accounts. Do not log the PTY, echo inputs
 # on errors, or persist the test replacement password anywhere on the host.
-/usr/bin/python3 -IB - "$account" "$root/run/known_hosts" <<'PY'
+/usr/bin/python3 -IB - "$account" "$root/run/known_hosts" "$version" <<'PY'
 import pexpect
 import secrets
 import sys
 
-user, hosts = sys.argv[1:]
+user, hosts, version = sys.argv[1:]
 args = ["-F", "/dev/null", "-tt", "-p", "2222", "-o", "StrictHostKeyChecking=yes",
         "-o", "UserKnownHostsFile=" + hosts, "-o", "PreferredAuthentications=password",
         "-o", "NumberOfPasswordPrompts=1", user + "@127.0.0.1", "id -un"]
@@ -87,7 +99,9 @@ replacement = "Test-" + secrets.token_hex(18) + "!7"
 
 def login(first):
     step = "initial login" if first else "reconnect"
-    proc = pexpect.spawn("/usr/bin/ssh", args, timeout=35, encoding="utf-8", echo=False)
+    # Reconnect without a remote command to exercise the interactive login profile.
+    proc = pexpect.spawn("/usr/bin/ssh", args if first else args[:-1],
+                         timeout=35, encoding="utf-8", echo=False)
     try:
         proc.expect(r"(?i)password:\s*$")
         proc.sendline(user if first else replacement)
@@ -100,8 +114,21 @@ def login(first):
                 proc.expect(pattern)
                 proc.sendline(value)
         else:
+            step = "interactive board summary"
+            proc.expect_exact("EAIDK-310  |  ")
+            proc.expect_exact("Image    #" + version + "  |")
+            proc.expect_exact("Mounts   /boot ")
             step = "account identity"
+            proc.sendline("id -un")
             proc.expect(r"(?m)^" + user + r"\r*$")
+            step = "traditional sudo prompt"
+            proc.sendline("LC_ALL=C sudo -k -v && echo sudo-validated")
+            proc.expect_exact("[sudo] password for " + user + ":")
+            proc.sendline(replacement)
+            proc.expect(r"(?m)^sudo-validated\r*$")
+            if "*" in proc.before or replacement in proc.before:
+                raise SystemExit("Unexpected feedback while typing the sudo password")
+            proc.sendline("exit")
         # A forced password change can close the first connection.
         step = "disconnect"
         proc.expect(pexpect.EOF)
@@ -115,6 +142,6 @@ def login(first):
 
 login(True)
 login(False)
-print("PASS private loopback SSH, mandatory password change and reconnect as " + user)
+print("PASS isolated SSH, mandatory password change, interactive status and sudo as " + user)
 PY
 # The PID namespace is torn down on exit, including the test server and any children.

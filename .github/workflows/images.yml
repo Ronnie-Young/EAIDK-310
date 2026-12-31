@@ -55,10 +55,14 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
-      - name: Check storage plans, safeguards and progress using synthetic devices
-        run: python3 -IB tests/storage.py
+      - name: Check boot order, storage plans and safeguards using synthetic devices
+        run: |
+          python3 -IB tests/boot-order.py
+          python3 -IB tests/storage.py
       - name: Check the public first-login policy for both distributions
         run: python3 -IB tests/first-login.py
+      - name: Check SSH status and both RJ45 LEDs using a synthetic board
+        run: python3 -IB tests/board-status.py
       - name: Prepare the common toolchain and resolve both source locks
         run: bash ci/build.sh prepare-board
       - name: Reuse exact hardware build inputs across runs
@@ -154,7 +158,7 @@ jobs:
           set -euo pipefail
           [[ "$KERNEL" =~ ^v7\.4(\.[1-9][0-9]{0,2})?$ && "$COMPRESSION" =~ ^(gz|xz)$ ]]
           images=()
-          sizes=()
+          details=()
           for distro in ubuntu-26.04 debian-13; do
             for edition in lite desktop; do
               name="eaidk-310-$distro-$edition-arm64-linux-$KERNEL"
@@ -165,7 +169,20 @@ jobs:
               images+=("$image")
               bytes=$(python3 -c 'import sys,tomllib; print(tomllib.load(sys.stdin.buffer)["image"]["image_bytes"])' < "$name.provenance.toml")
               [[ "$bytes" =~ ^[1-9][0-9]*$ ]]
-              sizes+=("$(( (bytes + 1048575) / 1048576 )) MiB")
+              # A retry of only failed jobs can reuse images built in an earlier attempt.
+              version=$(sed -n 's/^IMAGE_VERSION=//p' "$name.release")
+              if [[ ! "$version" =~ ^[1-9][0-9]*\.[1-9][0-9]*$ || "$version" != "$GITHUB_RUN_NUMBER".* ]]; then
+                echo "Wrong image version in $name.release for run #$GITHUB_RUN_NUMBER" >&2
+                exit 1
+              fi
+              grep -Fxq "GIT_COMMIT=$GITHUB_SHA" "$name.release"
+              grep -Fxq "BUILD_URL=$GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID" "$name.release"
+              grep -Fxq "KERNEL=$KERNEL" "$name.release"
+              grep -Fxq "TRIM_KERNEL=$TRIM_KERNEL" "$name.release"
+              grep -Fxq "VARIANT_ID=$edition" "$name.release"
+              grep -Fxq "ID=${distro%-*}" "$name.release"
+              grep -Fxq "VERSION_ID=${distro##*-}" "$name.release"
+              details+=("#$version · $(( (bytes + 1048575) / 1048576 )) MiB")
             done
           done
           (( ${#images[@]} == 4 ))
@@ -177,10 +194,11 @@ jobs:
 
           | System | Lite | Desktop |
           | --- | --- | --- |
-          | Ubuntu 26.04 LTS | [Lite (${sizes[0]})]($assets/${images[0]}) | [Desktop (${sizes[1]})]($assets/${images[1]}) |
-          | Debian 13 | [Lite (${sizes[2]})]($assets/${images[2]}) | [Desktop (${sizes[3]})]($assets/${images[3]}) |
+          | Ubuntu 26.04 LTS | [Lite (${details[0]})]($assets/${images[0]}) | [Desktop (${details[1]})]($assets/${images[1]}) |
+          | Debian 13 | [Lite (${details[2]})]($assets/${images[2]}) | [Desktop (${details[3]})]($assets/${images[3]}) |
 
           Choose one image and verify it with [SHA256SUMS]($assets/SHA256SUMS).
+          Match the image number (run.attempt) with \`board-status --version\` or \`/etc/eaidk-release\` after login.
           Sizes are uncompressed, rounded up to MiB. The root filesystem grows to fill the boot medium on first boot.
 
           Linux $KERNEL · Board trim $TRIM_KERNEL · U-Boot v2026.10 · $COMPRESSION · English / UTC
@@ -198,11 +216,15 @@ jobs:
 
           Use an isolated, trusted LAN. Anyone who can reach SSH could claim the account first.
           Insert the microSD and connect Ethernet. With the factory eMMC loader, hold MASKROM, press and release RESET, then release MASKROM.
-          Find eaidk-310 in the router's DHCP leases. No display is required for SSH.
+          Try eaidk-310.local on a LAN with mDNS, or find eaidk-310 in the router's DHCP leases.
+          Green indicates link and yellow indicates traffic. No display is required for SSH.
           At Current password, repeat the initial password. Enter a new password twice. Reconnect with it if disconnected.
+          Run board-status to refresh the IP, link speed, root medium and mount summary.
           Desktop also supports changing it in the graphical login screen. Both methods share one account.
           See [first boot]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/first-boot.md).
-          [Installing to eMMC]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/emmc.md) overwrites the factory system.
+          [Installing to eMMC]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/docs/emmc.md) erases the entire target.
+          Keep the default \`auto\` to boot a compatible microSD for updates without buttons.
+          With the card removed, the board starts from eMMC. Check the running disk with \`sudo set-boot status\`.
 
           [Source]($GITHUB_SERVER_URL/$GH_REPO/tree/$GITHUB_SHA) · [Build log]($GITHUB_SERVER_URL/$GH_REPO/actions/runs/$GITHUB_RUN_ID) · [Third-party notices]($GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_SHA/THIRD_PARTY.md)
           EOF

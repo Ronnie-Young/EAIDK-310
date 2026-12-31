@@ -1,5 +1,5 @@
 SPDX-License-Identifier: GPL-3.0-or-later
-Subject: [EAIDK-310] Use Trixie for the ARM64 cross and packaging roots
+Subject: [EAIDK-310] Use Trixie build roots and select the traditional sudo prompt
 
 Based on gregordinary/boot2deb 5adf3a18fca019251e6ed19de39f21b66c5ba7d0.
 The image distribution remains independent of the two build-host roots.
@@ -38,3 +38,19 @@ The image distribution remains independent of the two build-host roots.
          layout: board.layout,
          boot: board.boot,
          kernel_dtb: hw.device.kernel_dtb,
+--- a/crates/engine/src/rootfs/customize/customize.sh
++++ b/crates/engine/src/rootfs/customize/customize.sh
+@@ -61,6 +61,13 @@
+ mkdir -p /etc/sudoers.d
+ printf '%s ALL=(ALL) %s\n' "$B2D_USER" "$B2D_SUDOERS" > "/etc/sudoers.d/$B2D_USER"
+ chmod 0440 "/etc/sudoers.d/$B2D_USER"
++
++# Use the distro's traditional sudo. Only Ubuntu has competing providers.
++if [ -x /usr/bin/sudo.ws ]; then
++    update-alternatives --set sudo /usr/bin/sudo.ws
++fi
++echo 'Defaults !pwfeedback' > /etc/sudoers.d/zz-eaidk-terminal
++chmod 0440 /etc/sudoers.d/zz-eaidk-terminal
+
+ # The authorized keys, for the same reason: sshd under its default StrictModes refuses
+ # a key whose file or containing directories are group- or world-writable, and a staged

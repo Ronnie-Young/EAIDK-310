@@ -70,6 +70,102 @@ class TestStorage(unittest.TestCase):
         self.assertEqual(s.parse_size("1GiB"), 1024)
         self.assertRaises(ValueError, s.parse_size, "-5M")
 
+    def test_custom_mount_choices(self):
+        boot = self.sizes["boot"]
+        self.assertEqual(s.partition_config(False, boot), (0, 0, 0, 0))
+        for inputs, expected in [
+            (["auto", "ram:128M", "managed"], (176, 0, 0, 128)),
+            (["root", "default", "512M"], (0, 0, 512, 0)),
+            (["256M", "64M", "managed"], (256, 64, 0, 0)),
+        ]:
+            with patch.object(s, "ask", side_effect=inputs):
+                self.assertEqual(s.partition_config(True, boot), expected)
+            parts = s.layout(self.emmc.size, *expected[:3])
+            s.sufficient(parts, self.sizes)
+            mounts = s.fstab_text(FSTAB, parts, expected[3])
+            self.assertEqual(" /boot ext4 " in mounts, bool(expected[0]))
+            self.assertEqual(" /tmp ext4 " in mounts, bool(expected[1]))
+            self.assertEqual(" /tmp tmpfs " in mounts, bool(expected[3]))
+        self.assertGreater(s.recommended_boot_mib((160*M, 1)), s.recommended_boot_mib(boot))
+        self.assertEqual(s.recommended_boot_mib((1, 1)), 128)
+
+    def test_factory_layout_is_read_only(self):
+        labels = ("uboot", "trust", "boot_linux", "rootfs")
+        self.emmc.parts = [{"name": Path(self.emmc.part(i)).name, "partlabel": role}
+                           for i, role in enumerate(labels, 1)]
+        with patch.object(s, "disks", return_value=[self.tf, self.emmc]), \
+                patch.object(s, "root_disk", return_value=(self.tf, "id")), \
+                patch.object(s, "mounted") as mount, patch.object(s, "preference") as save:
+            s.boot_menu(Path("/mock"), "status")
+            self.assertIn("Factory-style eMMC", self.log.getvalue())
+            self.assertIn("already on TF", self.log.getvalue())
+            self.assertIn("sudo install-system --plan", self.log.getvalue())
+            self.assertIn("erases the entire eMMC", self.log.getvalue())
+            for choice in ("tf", "auto", "emmc"):
+                self.assertRaisesRegex(ValueError, "No disk was changed", s.boot_menu, Path("/mock"), choice)
+            mount.assert_not_called()
+            save.assert_not_called()
+
+    def test_seed_validation_and_tf_order(self):
+        row = dict(name="mmcblk1p1", partlabel="b2d-seed", fstype="vfat", size=M, mountpoints=["/media/seed"])
+        self.emmc.parts = [row]
+        self.assertRaisesRegex(ValueError, "Unmount", s.device_seed, self.emmc)
+        row["mountpoints"] = [None]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s, "SYS", Path(tmp)), \
+                patch.object(s, "disks", return_value=[self.tf, self.emmc]), \
+                patch.object(s, "root_disk", return_value=(self.tf, "id")), \
+                patch.object(s, "mounted", return_value=contextlib.nullcontext(Path(tmp))), \
+                patch("builtins.input", return_value="SET tf"), patch.object(s.os, "sync"):
+            start = Path(tmp) / row["name"] / "start"
+            start.parent.mkdir()
+            start.write_text("64")
+            self.assertRaisesRegex(ValueError, "position", s.device_seed, self.emmc)
+            start.write_text(str(s.SEED//512))
+            flag = Path(tmp) / "EMMC.PRI"
+            flag.touch()
+            s.boot_menu(Path(tmp), "tf")
+            self.assertFalse(flag.exists())
+            self.assertIn("auto (TF first, then eMMC)", self.log.getvalue())
+            with patch.object(s, "read_preference", side_effect=["emmc", "emmc"]):
+                self.assertRaisesRegex(ValueError, "read-back failed", s.boot_menu, Path(tmp), "tf")
+
+    def test_effective_boot_order(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(s, "SYS", Path(tmp)), \
+                patch.object(s, "root_disk", return_value=(self.emmc, "id")), \
+                patch.object(s, "preference") as save:
+            work = Path(tmp)
+            folders = {}
+            for disk in (self.tf, self.emmc):
+                node = disk.part(1)
+                name = Path(node).name
+                disk.parts = [dict(name=name, partlabel="b2d-seed", fstype="vfat", size=M)]
+                folders[node] = work / name
+                folders[node].mkdir()
+                (folders[node] / "start").write_text(str(s.SEED // 512))
+
+            def mount(node, folder, options, fs):
+                self.assertEqual((options, fs), ("ro", "vfat"))
+                return contextlib.nullcontext(folders[node])
+
+            def status(items):
+                with patch.object(s, "disks", return_value=items), patch.object(s, "mounted", mount), \
+                        contextlib.redirect_stdout(io.StringIO()) as log:
+                    s.boot_menu(work, "status")
+                    return log.getvalue()
+
+            both = [self.emmc, self.tf]
+            self.assertIn("No TF detected", status([self.emmc]))
+            self.assertIn("auto (TF first, then eMMC)", status(both))
+            (folders[self.emmc.part(1)] / "EMMC.PRI").touch()
+            self.assertIn("With this card, eMMC first", status(both))
+            (folders[self.tf.part(1)] / "RESCUE.TF").touch()
+            self.assertIn("RESCUE.TF overrides eMMC", status(both))
+            self.tf.parts[0]["mountpoints"] = ["/media/seed"]
+            self.assertIn("TF override unknown", status(both))
+            self.tf.parts = []
+            self.assertIn("TF override unknown", status(both))
+            save.assert_not_called()
+
     def test_extlinux_both_directions(self):
         text = s.menu_text(MENU, "new", True)
         self.assertNotIn("/boot/", text)
@@ -104,7 +200,8 @@ class TestStorage(unittest.TestCase):
             with self.subTest(mode=mode), contextlib.ExitStack() as stack:
                 temp = Path(stack.enter_context(tempfile.TemporaryDirectory()))
                 source = temp / "simulated"
-                for item, data in [(s.SCRIPT, "# mock"), ("etc/fstab", FSTAB), ("boot/mk_extlinux", "x"),
+                for item, data in [(s.SCRIPT, "# mock"), (s.IMAGE_RECORD, "IMAGE_VERSION=84.2\n"),
+                                   ("etc/fstab", FSTAB), ("boot/mk_extlinux", "x"),
                                    ("boot/extlinux/extlinux.conf", MENU)]:
                     path = source / item
                     path.parent.mkdir(exist_ok=True, parents=True)
@@ -117,7 +214,7 @@ class TestStorage(unittest.TestCase):
                 stub("image_source", return_value=(source, "test.img"))
                 stub("boot_bytes", return_value=b"test")
                 stub("validate_boot")
-                stub("usage", side_effect=self.sizes.values())
+                stub("usage", side_effect=[self.sizes["boot"], self.sizes["rootfs"]])
                 gate = stack.enter_context(patch("builtins.input", return_value=(
                     "ERASE /dev/mmcblk1" if mode == "copy failed" else "no")))
                 stub("recheck")
@@ -131,6 +228,9 @@ class TestStorage(unittest.TestCase):
                 if args.plan:
                     s.install(args, temp, stack)
                     gate.assert_not_called()
+                    self.assertIn("Source image #84.2", self.log.getvalue())
+                    self.assertIn("auto (TF first, then eMMC)", self.log.getvalue())
+                    self.assertIn("keep unchanged", self.log.getvalue())
                 elif mode == "decline":
                     self.assertRaises(KeyboardInterrupt, s.install, args, temp, stack)
                 else:
@@ -163,6 +263,8 @@ class TestStorage(unittest.TestCase):
             self.assertTrue((seed / "EMMC.PRI").exists())
             s.preference(seed, "auto")
             self.assertFalse((seed / "EMMC.PRI").exists())
+            with patch.object(Path, "stat", side_effect=OSError("unreadable")):
+                self.assertRaisesRegex(OSError, "unreadable", s.has_marker, seed / "EMMC.PRI")
         meter = s.Meter("System", 10000)
         meter.update(5000)
         meter.update(10000, True)
@@ -188,6 +290,12 @@ class TestStorage(unittest.TestCase):
                 conf.write_text("mode=writeback\napproved=old-id\n")
                 ticket = {"root": parts[-1].uid}
                 s.write_config(dest, parts, menu, fstab, ticket)
+                s.verify_critical(src, dest, menu, fstab)
+                (src / s.IMAGE_RECORD).write_text("IMAGE_VERSION=84.2\n")
+                (dest / s.IMAGE_RECORD).write_text("IMAGE_VERSION=84.1\n")
+                self.assertRaisesRegex(ValueError, "Read-back mismatch for etc/eaidk-release",
+                                       s.verify_critical, src, dest, menu, fstab)
+                (dest / s.IMAGE_RECORD).write_text("IMAGE_VERSION=84.2\n")
                 s.verify_critical(src, dest, menu, fstab)
                 self.assertNotIn("approved=", conf.read_text())
                 if split:

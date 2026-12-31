@@ -1,0 +1,2 @@
+# Only the internal GMAC. Rebind after a driver reload as well as at coldplug.
+ACTION=="add|move", SUBSYSTEM=="net", KERNELS=="ff550000.ethernet", TAG+="systemd", ENV{SYSTEMD_WANTS}+="eaidk-lan-leds.service"

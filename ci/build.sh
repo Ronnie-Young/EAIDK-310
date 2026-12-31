@@ -18,6 +18,7 @@ work="$RUNNER_TEMP/eaidk-310"
 builder="$work/boot2deb"
 tool="$work/bin/boot2deb"
 patches="$work/patches"
+image_record="$GITHUB_WORKSPACE/board/devices/eaidk-310/overlay/etc/eaidk-release"
 target() {
     case "$DISTRO" in
         ubuntu) suite=resolute; version=26.04; title='Ubuntu 26.04 LTS' ;;
@@ -49,12 +50,23 @@ b2d() {
         --overlay "$GITHUB_WORKSPACE/profiles/$EDITION" --overlay "$overlay" "$@"
 }
 
+# Keep run-specific data out of the shared kernel and U-Boot inputs. Stamp
+# only this job's rootfs overlay before resolving and building the image.
+image_release() {
+    [[ $GITHUB_RUN_NUMBER =~ ^[1-9][0-9]*$ && $GITHUB_RUN_ATTEMPT =~ ^[1-9][0-9]*$ &&
+       $GITHUB_RUN_ID =~ ^[1-9][0-9]*$ && $GITHUB_SHA =~ ^[0-9a-f]{40}$ ]] || return 1
+    printf 'IMAGE_VERSION=%s.%s\n' "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT"
+    printf 'ID=%s\nVERSION_ID=%s\nVARIANT_ID=%s\n' "$DISTRO" "$version" "$EDITION"
+    printf 'KERNEL=%s\nTRIM_KERNEL=%s\nGIT_COMMIT=%s\n' "$KERNEL" "$TRIM_KERNEL" "$GITHUB_SHA"
+    printf 'BUILD_URL=%s/%s/actions/runs/%s\n' "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID"
+}
+
 prepare() {
     df -h "$RUNNER_TEMP"
     sudo apt-get update -qq
     local -a runner_packages=(git uidmap e2fsprogs xz-utils jq)
     if [[ $1 == image ]]; then
-        runner_packages+=(fdisk iproute2 openssh-client python3-pexpect)
+        runner_packages+=(fdisk iproute2 openssh-client python3-pexpect device-tree-compiler u-boot-tools)
     fi
     sudo apt-get install -y --no-install-recommends "${runner_packages[@]}"
     # The GitHub runner is a fresh VM. Allocate subordinate IDs only if missing.
@@ -229,6 +241,9 @@ verify() {
     test -s "$manifest"
     for file in etc/ssh/sshd_config.d/50-eaidk-310.conf boot/extlinux/extlinux.conf rk3328-eaidk-310.dtb \
         usr/local/bin/install-system usr/local/bin/set-boot usr/local/lib/eaidk-310/storage.py \
+        usr/local/bin/board-status etc/eaidk-release etc/profile.d/40-eaidk-310.sh usr/sbin/avahi-daemon \
+        usr/local/lib/eaidk-310/lan-leds eaidk-lan-leds.service 85-eaidk-lan-leds.rules \
+        etc/sudoers.d/zz-eaidk-terminal \
         usr/bin/rsync usr/bin/python3 usr/bin/unshare sbin/mkfs.fat boot/mk_extlinux \
         usr/lib/boot2deb/first-boot boot2deb-firstboot.service usr/sbin/boot2deb-install-to; do
         grep -Fq "$file" "$manifest" || { echo "Missing image file: $file"; exit 1; }
@@ -254,6 +269,7 @@ verify() {
         xz) xz -dc "$disk" > "$scratch/test.img" ;;
         gz) gzip -dc "$disk" > "$scratch/test.img" ;;
     esac
+    python3 -IB tests/boot-order.py "$scratch/test.img"
     bytes=$(stat -c %s "$scratch/test.img")
     python3 - "$artifacts/$base.provenance.toml" "$bytes" <<'PY'
 import pathlib, sys, tomllib
@@ -267,27 +283,31 @@ PY
     # Releases accept individual assets strictly smaller than 2 GiB.
     (( $(stat -c %s "$disk") < 2147483648 ))
     mkdir "$scratch/root"
+    image_release > "$scratch/expected-release"
     sudo unshare --mount --net --pid --fork --kill-child --mount-proc --propagation private \
-        bash tests/ssh-login.sh "$scratch" "$DISTRO" "$EDITION" "$(readlink /proc/self/ns/net)"
-    rm -f -- "$scratch/test.img"
+        bash tests/ssh-login.sh "$scratch" "$DISTRO" "$EDITION" "$(readlink /proc/self/ns/net)" \
+        "$GITHUB_RUN_NUMBER.$GITHUB_RUN_ATTEMPT"
+    rm -f -- "$scratch/test.img" "$scratch/expected-release"
     rmdir "$scratch/root" "$scratch"
     mkdir out
     cp "$disk" "out/$stem.img.$COMPRESSION"
     cp "$artifacts/$base.provenance.toml" "out/$stem.provenance.toml"
     cp "$artifacts/$base.plan" "out/$stem.plan"
     cp "$lock" "out/$stem.lock"
+    cp "$image_record" "out/$stem.release"
     # No credentials, arbitrary directories, or unfiltered build logs are uploaded.
     cd out
-    sha256sum ./*.img.* ./*.toml ./*.plan ./*.lock > "$stem.sha256"
+    sha256sum ./*.img.* ./*.toml ./*.plan ./*.lock ./*.release > "$stem.sha256"
     sha256sum -c "$stem.sha256"
-    printf '**%s / %s** · Linux %s · %s bytes before expansion · %s · %s jobs\n' \
-        "$title" "$EDITION" "$KERNEL" "$bytes" "$COMPRESSION" "$JOBS" >> "$GITHUB_STEP_SUMMARY"
+    printf '**%s / %s · #%s.%s** · Linux %s · %s bytes before expansion · %s · %s jobs\n' \
+        "$title" "$EDITION" "$GITHUB_RUN_NUMBER" "$GITHUB_RUN_ATTEMPT" "$KERNEL" "$bytes" \
+        "$COMPRESSION" "$JOBS" >> "$GITHUB_STEP_SUMMARY"
 }
 case "${1:-}" in
     prepare-board) prepare_board ;;
     board) board ;;
     seal) seal ;;
-    prepare-image) prepare image; resolve; require_shared ;;
+    prepare-image) prepare image; image_release > "$image_record"; resolve; require_shared ;;
     image) image ;;
     verify) verify ;;
     *) exit 2 ;;

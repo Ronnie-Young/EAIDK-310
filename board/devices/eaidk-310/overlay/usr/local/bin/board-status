@@ -1,0 +1,156 @@
+#!/usr/bin/python3 -IB
+"""Local, read-only EAIDK-310 status. Do not block login on network services."""
+import argparse
+import json
+import os
+from pathlib import Path
+import platform
+import re
+import subprocess
+
+PROC = Path("/proc")
+SYS = Path("/sys")
+RELEASE = Path("/etc/eaidk-release")
+MIB = 1024**2
+
+
+def read(path):
+    try:
+        return path.read_text().strip()
+    except (OSError, UnicodeError):
+        return ""
+
+
+def show_version(verbose):
+    # The image record stays fixed through migrations and package upgrades.
+    # Read it as data. Older installations may have only the distro identity.
+    fields = {}
+    for line in read(RELEASE).splitlines():
+        key, _, value = line.partition("=")
+        if value and value.isprintable():
+            fields[key] = value
+    version = fields.get("IMAGE_VERSION", "")
+    commit = fields.get("GIT_COMMIT", "")
+    if (re.fullmatch(r"[1-9][0-9]*\.[1-9][0-9]*", version)
+            and re.fullmatch(r"[0-9a-f]{40}", commit)
+            and {"ID", "VERSION_ID", "VARIANT_ID"} <= fields.keys()):
+        name = f"{fields['ID'].title()} {fields['VERSION_ID']} {fields['VARIANT_ID'].title()}"
+        print(f"  Image    #{version}  |  {name}  |  {commit[:12]}")
+        if verbose:
+            print(f"  Kernel   {fields.get('KERNEL', '?')} (image)  |  trim {fields.get('TRIM_KERNEL', '?')}")
+            print("  Commit   " + commit)
+            print("  Build    " + fields.get("BUILD_URL", "unavailable"))
+    else:
+        print("  Image    build number unavailable")
+    try:
+        system = platform.freedesktop_os_release().get("PRETTY_NAME", "Linux")
+    except OSError:
+        system = "Linux"
+    print(f"  System   {system}  |  Linux {os.uname().release}")
+
+
+def capacity(size):
+    if size >= 1024 * MIB:
+        return f"{size / (1024 * MIB):.2f} GiB"
+    return f"{size / MIB:.0f} MiB"
+
+
+def cpu():
+    model = next((line.partition(":")[2].strip() for line in read(PROC / "cpuinfo").splitlines()
+                  if line.startswith("model name")), "ARM")
+    details = [f"{model} x {os.cpu_count() or '?'}"]
+    for zone in sorted((SYS / "class/thermal").glob("thermal_zone*")):
+        temp = read(zone / "temp")
+        if read(zone / "type").startswith(("soc", "cpu", "package")) and temp.isdigit():
+            details.append(f"{int(temp)/1000:.1f} C")
+            break
+    uptime = read(PROC / "uptime").partition(".")[0]
+    if uptime.isdigit():
+        days, minutes = divmod(int(uptime) // 60, 1440)
+        details.append(f"up {days}d {minutes//60:02}:{minutes%60:02}")
+    load = read(PROC / "loadavg").split()[:3]
+    if load:
+        details.append("load " + " ".join(load))
+    return "  |  ".join(details)
+
+
+def memory():
+    values = {}
+    for line in read(PROC / "meminfo").splitlines():
+        key, _, value = line.partition(":")
+        if key in ("MemAvailable", "MemTotal", "SwapTotal", "SwapFree"):
+            values[key] = int(value.split()[0]) * 1024
+    if len(values) != 4:
+        return "unavailable"
+    total, swap = values["MemTotal"], values["SwapTotal"]
+    return (f"RAM {capacity(total-values['MemAvailable'])} / {capacity(total)}"
+            f"  |  swap {capacity(swap-values['SwapFree'])} / {capacity(swap)} used")
+
+
+def ethernet():
+    ports = SYS / "bus/platform/devices/ff550000.ethernet/net"
+    for port in sorted(ports.glob("*")):
+        if read(port / "carrier") == "0":
+            return port.name + "  no link"
+        speed = read(port / "speed")
+        link = f"  |  {speed} Mb/s" if speed.isdigit() else ""
+        try:
+            result = subprocess.run(["ip", "-j", "-4", "addr", "show", "dev", port.name],
+                                    capture_output=True, timeout=1, check=True,
+                                    env={"PATH": "/usr/sbin:/usr/bin:/sbin:/bin"})
+            addresses = [a["local"] for dev in json.loads(result.stdout) for a in dev["addr_info"]
+                         if a["scope"] == "global"]
+            address = ", ".join(addresses) or "no IPv4 address"
+        except (OSError, subprocess.SubprocessError, KeyError, ValueError):
+            address = "IPv4 unavailable"
+        return f"{port.name}  {address}{link}"
+    return "onboard port unavailable"
+
+
+def storage():
+    mounts = {}
+    for line in read(PROC / "self/mountinfo").splitlines():
+        fields, _, detail = line.partition(" - ")
+        if len(fields.split()) < 5 or len(detail.split()) < 2:
+            continue
+        _, _, dev, _, target, *_ = fields.split()
+        if target in ("/", "/boot", "/tmp"):
+            fs, source, *_ = detail.split()
+            mounts[target] = (fs, source, dev)
+    if "/" not in mounts:
+        return "root unavailable", "mounts unavailable"
+    fs, source, dev = mounts["/"]
+    device = (SYS / "dev/block" / dev).resolve()
+    medium = {"SD": "TF", "MMC": "eMMC"}.get(read(device.parent / "device/type"), "")
+    info = os.statvfs("/")
+    free = capacity(info.f_bavail * info.f_frsize)
+    total = capacity(info.f_blocks * info.f_frsize)
+    root = f"{medium} {source}  {fs}  |  {free} free of {total}".strip()
+    entries = []
+    for target in ("/boot", "/tmp"):
+        if target not in mounts:
+            desc = "on root"
+        else:
+            kind, node, _ = mounts[target]
+            desc = "tmpfs" if kind == "tmpfs" else f"{node} {kind}"
+            stat = os.statvfs(target)
+            desc += " " + capacity(stat.f_blocks * stat.f_frsize)
+        entries.append(target + " " + desc)
+    return root, "  |  ".join(entries)
+
+
+def main(version_only=False):
+    print("\n  EAIDK-310  |  " + os.uname().nodename)
+    show_version(version_only)
+    if version_only:
+        return
+    for label, fetch in (("CPU", cpu), ("Memory", memory), ("LAN", ethernet)):
+        print(f"  {label:<9}{fetch()}")
+    root, paths = storage()
+    print(f"  Root     {root}\n  Mounts   {paths}\n")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--version", action="store_true", help="show image, source and running system versions")
+    main(parser.parse_args().version)

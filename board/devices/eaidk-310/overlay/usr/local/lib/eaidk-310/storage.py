@@ -23,6 +23,7 @@ SECTOR = 512
 START = time.monotonic()
 STATE = Path("/var/lib/eaidk-310/retire-tf.json")
 SCRIPT = "usr/local/lib/eaidk-310/storage.py"
+IMAGE_RECORD = "etc/eaidk-release"
 SYS = Path("/sys/class/block")
 LOADER_START = 32 * 1024
 SEED = 15 * MIB
@@ -340,10 +341,50 @@ def device_seed(disk):
     seed = disk.part(1)
     rows = [p for p in disk.parts if p["name"] == Path(seed).name and
             p["partlabel"] == "b2d-seed" and p["fstype"] == "vfat" and int(p["size"]) == MIB]
-    require(len(rows) == 1 and not any(rows[0].get("mountpoints") or []),
-            "No unmounted project seed partition on " + disk.path)
+    require(len(rows) == 1, "No matching project seed on " + disk.path)
+    require(not any(rows[0].get("mountpoints") or []), "Unmount the project seed first: " + seed)
     require(int((SYS / Path(seed).name / "start").read_text()) * SECTOR == SEED, "Unexpected seed position.")
     return seed
+
+
+def boot_order(choice):
+    return "emmc (eMMC first, then TF)" if choice == "emmc" else "auto (TF first, then eMMC)"
+
+
+def has_marker(path):
+    # An I/O error must not be reported as a successful switch to TF first.
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def read_preference(node, work):
+    with mounted(node, work / "seed", "ro", "vfat") as folder:
+        return "emmc" if has_marker(folder / "EMMC.PRI") else "auto"
+
+
+def show_boot_order(work, items, current):
+    print("  Saved policy ", boot_order(current))
+    cards = [d for d in items if d.kind == "TF"]
+    if not cards:
+        print("  No TF detected. With no card, U-Boot tries eMMC.")
+    elif current == "emmc":
+        # Only a TF override can change eMMC-first. Never mount a non-project
+        # partition or depend on the removable card to save the eMMC policy.
+        try:
+            require(len(cards) == 1, "Ambiguous TF device.")
+            node = device_seed(cards[0])
+            with mounted(node, work / "tf-seed", "ro", "vfat") as folder:
+                rescue = has_marker(folder / "RESCUE.TF")
+        except (ValueError, OSError, subprocess.CalledProcessError):
+            print("  TF override unknown. RESCUE.TF on the card's first partition forces TF first.")
+        else:
+            print("  With this card, TF first (RESCUE.TF overrides eMMC)." if rescue else
+                  "  With this card, eMMC first. Use sudo set-boot auto for TF updates.")
+    else:
+        print("  With a bootable TF inserted, U-Boot tries TF first. No button needed.")
 
 
 def preference(seed, choice):
@@ -353,7 +394,7 @@ def preference(seed, choice):
     else:
         flag.unlink(missing_ok=True)
     os.sync()
-    require(flag.exists() == (choice == "emmc"), "Could not persist boot preference.")
+    require(has_marker(flag) == (choice == "emmc"), "Could not persist boot preference.")
 
 
 def boot_menu(work, choice):
@@ -364,21 +405,36 @@ def boot_menu(work, choice):
     cards = [d for d in items if d.kind == "eMMC"]
     require(len(cards) == 1, "Cannot identify the onboard eMMC.")
     disk = cards[0]
+    print("  Onboard     ", disk.describe())
+    labels = {p["name"]: p.get("partlabel") for p in disk.parts}
+    factory = ("uboot", "trust", "boot_linux", "rootfs")
+    if labels == {Path(disk.part(i)).name: name for i, name in enumerate(factory, 1)}:
+        print("  Factory-style eMMC layout. No project boot preference is stored here.")
+        if src.kind == "TF":
+            print("  The current root is already on TF. The factory loader may still start Fedora next time.")
+            print("  For future TF updates without buttons, preview with sudo install-system --plan.")
+            print("  Choose eMMC and auto (TF first). Actual installation erases the entire eMMC.")
+        print("  To boot TF manually, hold MASKROM, press and release RESET, then release MASKROM.")
+        if choice in (None, "status"):
+            return
+        raise ValueError("Factory firmware cannot save this preference. No disk was changed.")
     seed = device_seed(disk)
-    with mounted(seed, work / "seed", "ro", "vfat") as folder:
-        current = "emmc" if (folder / "EMMC.PRI").exists() else "auto"
-    print("  Preference", current, "  |  Auto = TF then eMMC  |  eMMC = eMMC then TF")
-    print("  RESCUE.TF on a TF seed forces TF first. Factory firmware ignores these flags.")
+    current = read_preference(seed, work)
     if choice == "status":
+        show_boot_order(work, items, current)
         return
     if not choice:
-        choice = ask("Priority (auto / tf / emmc)", current).lower()
+        choice = ask("Priority (auto or tf = TF first / emmc = eMMC first)", current).lower()
     require(choice in {"auto", "tf", "emmc"}, "Unknown boot order.")
+    print("  Change from", boot_order(current), "to", boot_order(choice))
     confirm("SET " + choice)
     stage("Saving and verifying the eMMC boot preference")
     with mounted(seed, work / "seed", "rw", "vfat") as folder:
         preference(folder, choice)
+    saved = read_preference(seed, work)
+    require(saved == ("emmc" if choice == "emmc" else "auto"), "Boot preference read-back failed.")
     print("  Saved for the next boot. No system partition was changed.")
+    show_boot_order(work, disks(), saved)
 
 
 def image_source(path, scratch, work, stack):
@@ -560,13 +616,24 @@ def fstab_text(original, parts, ramtmp):
     return "\n".join(lines) + "\n"
 
 
-def partition_config(custom):
+def recommended_boot_mib(size):
+    """Room for the current boot files, a second set and ext4 metadata."""
+    amount, files = size
+    space = 2 * (amount + files * 4096) + 32 * MIB
+    return max(128, ((space + 16*MIB - 1) // (16*MIB)) * 16)
+
+
+def partition_config(custom, boot_size):
     boot = tmp = swap = ramtmp = 0
     if custom:
-        boot_spec = ask("/boot in root (enter) or separate ext4 size, e.g. 256M", "root")
-        if boot_spec != "root":
+        estimate = recommended_boot_mib(boot_size)
+        print(f"  Current /boot files: {human(boot_size[0])}. Keep them on root for shared free space.")
+        boot_spec = ask(f"/boot root, auto (separate {estimate} MiB) or ext4 size, e.g. 256M", "root")
+        if boot_spec == "auto":
+            boot = estimate
+        elif boot_spec != "root":
             boot = parse_size(boot_spec)
-        temp = ask("/tmp system default, ram:128M or separate ext4 e.g. 256M", "default")
+        temp = ask("/tmp default, tmpfs limit (ram:128M) or separate ext4 size (256M)", "default")
         if temp.startswith("ram:"):
             ramtmp = parse_size(temp[4:])
             require(16 <= ramtmp <= 512, "Choose a tmpfs limit of 16 to 512 MiB.")
@@ -597,6 +664,11 @@ def show_plan(src, target, root, parts, sizes, ramtmp, retire, priority):
     print("\n  EAIDK-310  /  WRITE PLAN\n  " + "-" * 65)
     print("  Running     ", src.describe())
     print("  Install     ", "Current system, accounts and files" if root == Path("/") else "Clean Release")
+    record = root / IMAGE_RECORD
+    if record.is_file() and not record.is_symlink() and record.stat().st_size <= 4096:
+        version = re.search(rb"^IMAGE_VERSION=([1-9][0-9]*\.[1-9][0-9]*)$", record.read_bytes(), re.M)
+        if version:
+            print("  Source image #" + version[1].decode("ascii"))
     print("  ERASE       ", target.describe(), f"({target.size} bytes)")
     for old in target.parts:
         print(f"    REMOVE    /dev/{old['name']}  {human(old['size'])}  {clean(old['fstype'])}  {clean(old['partlabel'])}")
@@ -606,10 +678,17 @@ def show_plan(src, target, root, parts, sizes, ramtmp, retire, priority):
         kind = {"b2d-seed": "FAT", "swap": "swap", "data": "ext4"}.get(p.role, "ext4")
         print(f"    {target.part(i):18s} {p.role:10s} {kind:6s} {human(p.size):>12s} {'bootable' if p.boot else ''}")
     roles = {p.role for p in parts}
-    print("  /boot       ", "separate ext4" if "boot" in roles else "inside root")
+    print("  /boot       ", "separate ext4" if "boot" in roles else "inside root",
+          f"({human(sizes['boot'][0])} of boot files)")
+    if any(p.role == "boot" and p.size < recommended_boot_mib(sizes["boot"])*MIB for p in parts):
+        print("  Warning: limited /boot headroom for a second kernel and initramfs.")
     print("  /tmp        ", f"tmpfs cap {ramtmp} MiB" if ramtmp else "separate ext4" if "tmp" in roles else "system default")
     print("  Swap        ", "ZRAM + dedicated swap" if "swap" in roles else "managed by set-memory")
-    print("  Boot order  ", priority)
+    print("  Boot order  ", boot_order(priority) if target.kind == "eMMC" else "existing eMMC policy unchanged")
+    if target.kind == "eMMC" and priority == "auto":
+        print("  Updates     Insert a bootable TF before power-on. Remove it to boot eMMC.")
+    elif target.kind == "eMMC":
+        print("  Updates     Use sudo set-boot auto or put RESCUE.TF on the TF seed for TF first.")
     print("  Source      ", "keep, offer TF formatting AFTER a successful eMMC boot" if retire else "keep unchanged")
     if target.kind == "USB":
         print("  USB is a portable copy. This U-Boot cannot boot it directly.")
@@ -681,6 +760,10 @@ def verify_critical(source, dest, menu, fstab):
     validate_boot(dest, menu)
     paths = [SCRIPT, "usr/local/bin/install-system", "usr/local/bin/set-boot",
              "usr/local/bin/set-memory", "usr/lib/boot2deb/first-boot"]
+    if (source / IMAGE_RECORD).is_file() and not (source / IMAGE_RECORD).is_symlink():
+        require((dest / IMAGE_RECORD).is_file() and not (dest / IMAGE_RECORD).is_symlink(),
+                "Missing image version on target.")
+        paths.append(IMAGE_RECORD)
     paths += ["boot/" + name for name in re.findall(
         r"^\s*(?:linux|kernel|initrd|fdt)\s+/(?:boot/)?([^\s/]+)\s*$", menu, re.M)]
     total = sum((source / name).stat().st_size for name in paths)
@@ -745,9 +828,14 @@ def install(args, work, stack):
     validate_boot(root, menu)
     stage("Listing target candidates and checking mounts, swaps and device holders")
     dst = select_target(disks(), src)
+    empty = work / "empty"
+    empty.mkdir()
+    jobs = {"rootfs": copy_args(root, False), "boot": copy_args(root, True)}
+    stage("Counting boot files for the layout preview")
+    sizes = {"boot": usage(jobs["boot"], empty)}
     custom = ask("Layout  1 Automatic   2 Custom partitions", "1")
     require(custom in ("1", "2"), "Invalid layout.")
-    boot, tmp, swap, ramtmp = partition_config(custom == "2")
+    boot, tmp, swap, ramtmp = partition_config(custom == "2", sizes["boot"])
     stage("Planning the partitions, mount points and boot entries")
     parts = layout(dst.size, boot, tmp, swap)
     new_menu = menu_text(menu, parts[-1].uid, bool(boot))
@@ -761,18 +849,12 @@ def install(args, work, stack):
         if ask("Offer to format this TF AFTER booting eMMC? yes/no", "no") == "yes":
             require(bool(src.ident and dst.ident), "Missing device identity.")
             retire = dict(cid=src.ident, source=source_id, root=parts[-1].uid, emmc=dst.ident)
-    empty = work / "empty"
-    empty.mkdir()
-    jobs = {"rootfs": copy_args(root, False), "boot": copy_args(root, True)}
-    sizes = {}
-    for key, argv in jobs.items():
-        stage("Counting files, links and data for " + key)
-        sizes[key] = usage(argv, empty)
+    stage("Counting files, links and data for rootfs")
+    sizes["rootfs"] = usage(jobs["rootfs"], empty)
     stage("Checking capacity, metadata allowance and boot configuration")
     sufficient(parts, sizes)
     pause_progress()
-    show_plan(src, dst, root, parts, sizes, ramtmp, retire,
-              priority if dst.kind == "eMMC" else "existing eMMC policy unchanged")
+    show_plan(src, dst, root, parts, sizes, ramtmp, retire, priority)
     if args.plan:
         print("  Plan only. No target changes.")
         return
@@ -807,6 +889,8 @@ def install(args, work, stack):
         verify_critical(root, dest, new_menu, fstab)
         stage("Unmounting target filesystems")
     stage("Verifying the unmounted destination before enabling boot")
+    if dst.kind == "eMMC":
+        require(read_preference(nodes["b2d-seed"], work) == priority, "Boot preference read-back failed.")
     recheck(src, dst, layout=False)
     install_boot(dst, loader)
     stage("Final synchronization")
@@ -815,6 +899,7 @@ def install(args, work, stack):
     print("  Installed on", dst.describe(), "  |  Source retained.")
     if dst.kind == "eMMC":
         print("  Power off, remove the TF and test the new eMMC installation.")
+        print("  Check the running disk and boot order with sudo set-boot status.")
     if retire:
         print("  After testing eMMC, run sudo install-system finish to review TF formatting.")
 
@@ -905,7 +990,7 @@ def main():
                 STATE.unlink(missing_ok=True)
                 print("  Request cancelled. No disk was formatted.")
         finally:
-            stage("Unmounting sources and releasing temporary resources")
+            stage("Closing boot settings" if mode == "boot" else "Unmounting sources and releasing temporary resources")
     stage("Complete")
     pause_progress()
 
@@ -914,6 +999,10 @@ if __name__ == "__main__":
     try:
         main()
     except (KeyboardInterrupt, EOFError):
+        if sys.argv[1] == "boot":
+            sys.exit("\nStopped. Check the preference with sudo set-boot status.")
         sys.exit("\nStopped. If writes started, do not boot the destination.")
     except (ValueError, OSError, KeyError, subprocess.CalledProcessError, lzma.LZMAError) as err:
+        if sys.argv[1] == "boot":
+            sys.exit(f"\nStopped: {err}")
         sys.exit(f"\nStopped: {err}\nKeep the source medium. Do not boot a partially written target.")

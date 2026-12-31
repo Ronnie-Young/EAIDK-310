@@ -15,10 +15,14 @@
 
 1. **只在隔离、可信的局域网首次上电。** 初始密码是公开的，能访问 SSH 的人都可能先改密码。请勿提前开放公网访问或转发端口。
 2. 断电插入写好系统的 TF 卡，接好网线再上电。**若 eMMC 仍是原厂引导，按住 MASKROM，按下再松开 RESET，最后松开 MASKROM。** 每次重启都可能需要重复。直接插卡上电通常仍进原厂系统。进入本项目 U-Boot 后，默认先尝试 TF，再尝试 eMMC。
-3. 在路由器的 DHCP 租约中查找 `eaidk-310`，用上表命令连接。输入初始密码，看到 `Current password:` 时再输入一次初始密码，然后输入两次自己的新密码。输入密码时不显示字符。若连接断开，用新密码重新登录。`sudo` 也用新密码。
+3. 支持 mDNS 的局域网可用 `ssh -t ubuntu@eaidk-310.local` 或 `ssh -t debian@eaidk-310.local` 连接当前源码构建的镜像。也可在路由器的 DHCP 租约中查找 `eaidk-310`，用上表命令连接。输入初始密码，看到 `Current password:` 时再输入一次初始密码，然后输入两次自己的新密码。密码不回显。若连接断开，用新密码重新登录。`sudo` 也用新密码。
 4. Desktop 也可以在开机的 **LightDM 图形登录界面**选择用户，输入初始密码，按提示改密后进入 Xfce。SSH 和图形界面共用一个账户，从任一入口改过一次，另一边直接用新密码。
 
-找不到 IP、无法连接或需要确认启动介质时，见[无屏启动排查](docs/first-boot.md#无屏启动排查)。
+当前源码在网口建立物理连接时点亮绿灯，收发时黄灯闪烁。交互式 SSH 登录后显示镜像编号、系统版本、网卡、CPU、内存、根盘及 `/boot`、`/tmp` 的挂载情况。用 `board-status` 随时刷新。已有镜像可参考[无屏启动排查](docs/first-boot.md#无屏启动排查)和[更新现有系统的工具](docs/first-boot.md#更新现有系统的工具)。
+
+## 识别镜像版本
+
+运行 **`board-status --version`** 查看镜像编号、发行版、Lite 或 Desktop、源码提交和构建链接。例如 `#5.1 | Ubuntu 26.04 Lite` 表示第 5 次工作流运行、第 1 次尝试。对照 [Release 下载表](https://github.com/Ronnie-Young/EAIDK-310/releases)里对应镜像的编号。要分辨当前运行的是 TF 还是 eMMC，看 `board-status` 的 `Root` 行。迁移同一个系统后两边的镜像编号会相同。[编号规则和旧镜像核对方法](docs/first-boot.md#核对镜像和运行中的系统)
 
 ## 镜像选择
 
@@ -31,9 +35,13 @@
 
 ## 安装系统与启动顺序
 
+**要在以后插卡更新、拔卡日常使用，首次从 TF 迁移到 eMMC 时保留默认 `auto`。** 首次安装会清空 eMMC 并写入本项目的 U-Boot。此后关机断电，插入兼容的系统卡再上电，就会先尝试 TF，无需按键。拔卡前先关机断电。插卡启动本身不会安装或覆盖 eMMC。[更新和验证步骤](docs/emmc.md#以后用-tf-卡更新系统)
+
 用新镜像从 TF 卡启动后，先运行 **`sudo install-system --plan`**，预览目标盘、将删除的分区和新布局。确认备份后运行 **`sudo install-system`**。默认迁移当前系统，也能用校验过的 Release 全新安装。支持 TF 与 eMMC 双向迁移，可自定 `/boot`、`/tmp` 和 Swap，根分区使用剩余空间。USB 可作副本，当前引导器无法从 USB 启动。
 
 **写入会清空目标盘。** 各阶段均显示当前动作和耗时，数据传输还显示进度条、速度、处理量和预计剩余时间。格式化原卡需成功从 eMMC 启动后再次确认。**`sudo set-boot`** 可切换 TF 优先（默认）和 eMMC 优先，原厂引导不读取这些设置。[完整操作与恢复步骤](docs/emmc.md)
+
+在 8 GB 介质上建议先让 `/boot` 与根分区共享空间，`/tmp` 跟随系统默认值。需要隔离容量时，在迁移预览中选择 `2 Custom partitions`。详见[分区选择](docs/emmc.md#容量与分区)。
 
 ## 板端内存管理
 
@@ -52,7 +60,7 @@
 
 本工作流向 Release 上传 **4 个压缩镜像和 1 份 `SHA256SUMS`**。从发布说明的表格选一个镜像，校验后解压，写入 `.img`。[GitHub 会自动附上两个源码包](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases)，刷机无需下载。**镜像通过离线检查后仍需实板验证。**
 
-每次构建的包版本可能不同。排查构建问题时，可在对应 Actions Run 的 `verified-*` 产物中查看源码锁 `.lock`、软件包清单 `.plan` 和来源记录 `.provenance.toml`。工作流设置的保留期为 5 天。
+每次构建的包版本可能不同。排查构建问题时，可在对应 Actions Run 的 `verified-*` 产物中查看镜像编号记录 `.release`、源码锁 `.lock`、软件包清单 `.plan` 和来源记录 `.provenance.toml`。工作流设置的保留期为 5 天。
 
 ## 四份镜像怎样复用内核
 

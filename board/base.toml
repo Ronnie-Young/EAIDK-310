@@ -19,7 +19,8 @@ packages = [
     "bash", "kmod",
     # Device migration, FAT seed flags and optional separate filesystems.
     "python3", "rsync", "dosfstools",
-    "openssh-server", "openssh-client", "ca-certificates", "curl",
+    # Publish the board hostname on the LAN even when DHCP changes its IP.
+    "openssh-server", "openssh-client", "avahi-daemon", "ca-certificates", "curl",
     "iproute2", "iputils-ping", "usbutils", "nano", "xz-utils", "zstd",
     "locales", "keyboard-configuration", "console-setup", "tzdata",
 ]
