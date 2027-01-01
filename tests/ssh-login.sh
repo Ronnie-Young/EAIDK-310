@@ -118,16 +118,23 @@ def login(first):
             proc.expect_exact("EAIDK-310  |  ")
             proc.expect_exact("Image    #" + version + "  |")
             proc.expect_exact("Mounts   /boot ")
+            # With PTY echo off, command output can start on the shell prompt's
+            # line. Print our own line boundaries and match only the result.
             step = "account identity"
-            proc.sendline("id -un")
-            proc.expect(r"(?m)^" + user + r"\r*$")
+            proc.sendline(r'''printf '\nEAIDK_USER=%s\n' "$(id -un)"''')
+            proc.expect(r"\nEAIDK_USER=([^\r\n]*)\r*\n")
+            if proc.match.group(1) != user:
+                raise SystemExit("SSH reconnected as the wrong account")
             step = "traditional sudo prompt"
-            proc.sendline("LC_ALL=C sudo -k -v && echo sudo-validated")
+            proc.sendline(r'''LC_ALL=C sudo -k -v; printf '\nEAIDK_SUDO=%s\n' "$?"''')
             proc.expect_exact("[sudo] password for " + user + ":")
+            step = "sudo validation"
             proc.sendline(replacement)
-            proc.expect(r"(?m)^sudo-validated\r*$")
+            proc.expect(r"\nEAIDK_SUDO=([0-9]+)\r*\n")
             if "*" in proc.before or replacement in proc.before:
                 raise SystemExit("Unexpected feedback while typing the sudo password")
+            if proc.match.group(1) != "0":
+                raise SystemExit("sudo did not accept the new password")
             proc.sendline("exit")
         # A forced password change can close the first connection.
         step = "disconnect"
