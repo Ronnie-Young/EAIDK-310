@@ -1,0 +1,19 @@
+[Unit]
+Description=Remember synchronized time for the next EAIDK-310 boot
+After=chrony-wait.service
+ConditionPathIsReadWrite=/var/lib
+ConditionPathExists=!/usr/lib/systemd/system/systemd-timesyncd.service
+ConditionPathIsSymbolicLink=!/var/lib/systemd/timesync/clock
+
+[Service]
+Type=oneshot
+User=_chrony
+# boot2deb treats a wait timeout as success. Check once before saving.
+ExecCondition=/usr/bin/timeout 3s /usr/bin/chronyc -n -h 127.0.0.1,::1 waitsync 1 0.1 0.0 1
+# PID 1 uses this mtime as a lower bound even on systems without timesyncd.
+StateDirectory=systemd/timesync
+ExecStart=/usr/bin/touch /var/lib/systemd/timesync/clock
+ProtectSystem=strict
+ProtectClock=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=

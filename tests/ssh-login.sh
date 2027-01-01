@@ -61,8 +61,26 @@ target systemctl is-enabled --quiet ssh.service || target systemctl is-enabled -
 target systemctl is-enabled --quiet avahi-daemon.service
 [[ -x $root/usr/local/lib/eaidk-310/lan-leds && -x $root/usr/local/bin/board-status ]]
 target /usr/local/bin/board-status --version | grep -F "Image    #$version  |"
+units=etc/systemd/system
+wait_policy=chrony-wait.service.d/90-eaidk-310.conf
+save_clock=eaidk-save-clock.service
 if [[ $account == ubuntu ]]; then
     target test /usr/bin/sudo -ef /usr/bin/sudo.ws
+    # Check the installed units, including the distribution and builder
+    # dependencies that the EAIDK drop-in intentionally inherits.
+    for file in "$wait_policy" "$save_clock"; do
+        cmp "ubuntu/26.04/devices/eaidk-310/overlay/$units/$file" "$root/$units/$file"
+    done
+    [[ -L $root/$units/multi-user.target.wants/chrony-wait.service ]]
+    grep -Fxq 'Before=time-sync.target' "$root/usr/lib/systemd/system/chrony-wait.service"
+    grep -Fq 'waitsync 45 0.1 0.0 1' "$root/$units/chrony-wait.service.d/bounded.conf"
+    grep -q '^_chrony:' "$root/etc/passwd"
+    for program in chronyc timeout touch; do
+        target test -x "/usr/bin/$program"
+    done
+    echo 'PASS Ubuntu background clock wait and synchronized clock snapshot'
+else
+    [[ ! -e $root/$units/$wait_policy && ! -e $root/$units/$save_clock ]]
 fi
 target visudo -cq
 grep -Fxq 'Defaults !pwfeedback' "$root/etc/sudoers.d/zz-eaidk-terminal"
