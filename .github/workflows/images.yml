@@ -217,6 +217,8 @@ jobs:
           Shared board artifact SHA-256: $BOARD_DIGEST
 
           Experimental microSD images. All four passed offline image checks. Hardware testing is pending.
+          Linux uses 4-bit microSD at up to 25 MHz to investigate transfer timeouts. Peak throughput is lower.
+          The eMMC speed and U-Boot boot order are unchanged.
 
           **First login over wired SSH or Desktop (LightDM)**
 

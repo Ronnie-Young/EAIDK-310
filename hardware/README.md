@@ -49,3 +49,5 @@
 | 版本与上游 | [板级默认值](linux/eaidk-310.toml) · [构建来源](../ci/upstream.env) · [第三方许可](../THIRD_PARTY.md) |
 
 Linux 和 U-Boot 各有自己的设备树。此目录提供可阅读的源码和配置副本。云端构建从固定提交取源码并比对 DTS、SoC 配置和补丁。没有提交预编译的 DTB，也没有收录设备序列号、卖家照片或个人账号凭据。
+
+比对后，构建器应用[本项目的 Linux 板级补丁](linux/eaidk-310-board.patch)。TF 卡曾在 50 MHz 下出现连续数据超时，当前将 `ff500000.mmc` 限制为 4 位、最高 25 MHz，理论带宽上限为 12.5 MB/s。实板稳定性仍待验证。eMMC、无线 SDIO、供电配置和 U-Boot 维持原设置。板载网口显式沿用 Linux 7.4 驱动的 TX、RX 默认值。每份镜像都会校验启动菜单实际引用的 Linux DTB。

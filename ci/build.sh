@@ -87,6 +87,8 @@ prepare() {
     # Detect drift between the board reference in this repo and the locked sources.
     cmp "$builder/devices/eaidk-310/dts/rk3328-eaidk-310.dts" hardware/linux/rk3328-eaidk-310.dts
     cmp "$builder/fragments/soc/rk3328.config" hardware/linux/rk3328.config
+    # boot2deb includes the resulting Linux DTS in both lock and cache digests.
+    git -C "$builder" apply "$GITHUB_WORKSPACE/hardware/linux/eaidk-310-board.patch"
     diff -r hardware/patches/rk3328 "$patches/rk3328"
     cmp "$patches/series/eaidk-310-loader.toml" hardware/patches/series/eaidk-310-loader.toml
     cmp "$patches/series/rk3328-fixes.toml" hardware/patches/series/rk3328-fixes.toml
@@ -94,7 +96,7 @@ prepare() {
         printf '\ndevice_config_fragments = ["device/eaidk-310"]\n' >> board/devices/eaidk-310.toml
         # Use a separate kernel package revision for the optional delta.
         sed -i -e '/^\[kernel\]$/,/^\[kernel\.patches\]$/ {
-          s/^revision = 2$/revision = 3/
+          s/^revision = 4$/revision = 5/
           s/^config_sha256 = .*/config_sha256 = "'"$TRIM_CONFIG_SHA256"'"/
         }' debian/13/recipes/eaidk-310/trixie.lock ubuntu/26.04/recipes/eaidk-310/resolute.lock
     fi

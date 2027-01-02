@@ -1,13 +1,13 @@
 # Derived from gregordinary/boot2deb recipes/eaidk-310/forky.lock at 5adf3a18fca0.
-# Same source and hardware inputs. This separate lock targets Ubuntu 26.04 LTS.
+# Ubuntu 26.04 LTS with the EAIDK-310 Linux DTS patch applied before resolution.
 # The runner checks it against the resolved board config before packaging.
 [kernel]
 id = "rk3328-mainline"
 source = "https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux-stable.git"
 ref = "v7.4"
 commit = "87b69755cfd30f028f8f8822a7f1ea88036f7d88"
-revision = 2
-config_sha256 = "f69c3e7afc19448784a90dfd3781fb9435e7f1f6f580f478f4de0a2564a0b48a"
+revision = 4
+config_sha256 = "261bb128f99603eea28f75c5c9199fe967b0f063fde16461519a8e9746209f15"
 
 [kernel.patches]
 series = ["rk3328-fixes"]

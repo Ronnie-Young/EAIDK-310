@@ -20,6 +20,35 @@ offset=$(sfdisk --json "$image" | jq -er '
     (.partitions | max_by(.start).start) * .sectorsize')
 [[ $offset =~ ^[1-9][0-9]*$ ]]
 mount -t ext4 -o "loop,offset=$offset" "$image" "$root"
+
+# Inspect the Linux DTB selected by extlinux, independently of the U-Boot
+# control DTB in the FIT. The two use opposite mmc0/mmc1 aliases.
+bad_dtb() {
+    echo "Unexpected Linux DTB ($fdt): $1" >&2
+    exit 1
+}
+fdt=$(awk '$1 == "fdt" {print $2; exit}' "$root/boot/extlinux/extlinux.conf")
+[[ $fdt =~ ^/boot/rk3328-eaidk-310\.dtb-[a-zA-Z0-9.+_-]+$ ]] || bad_dtb 'extlinux path'
+dtb=$root$fdt
+tf=$(fdtget "$dtb" /aliases mmc0)
+emmc=$(fdtget "$dtb" /aliases mmc1)
+sdio=$(fdtget "$dtb" /aliases mmc2)
+[[ $tf == *@ff500000 && $emmc == *@ff520000 && $sdio == *@ff510000 ]] || bad_dtb 'MMC aliases'
+[[ $(fdtget "$dtb" "$tf" status) == okay ]] || bad_dtb 'microSD disabled'
+[[ $(fdtget -t u "$dtb" "$tf" max-frequency) == 25000000 ]] || bad_dtb 'microSD clock'
+[[ $(fdtget -t u "$dtb" "$tf" bus-width) == 4 ]] || bad_dtb 'microSD width'
+tf_properties=$(fdtget -p "$dtb" "$tf")
+if grep -Eq '^(cap-sd-highspeed$|sd-uhs-)' <<<"$tf_properties"; then
+    bad_dtb 'microSD high-speed mode'
+fi
+[[ $(fdtget -t u "$dtb" "$emmc" bus-width) == 8 ]] || bad_dtb 'eMMC width'
+fdtget "$dtb" "$emmc" mmc-hs200-1_8v >/dev/null
+fdtget "$dtb" "$sdio" cap-sd-highspeed >/dev/null
+lan=$(fdtget "$dtb" /aliases ethernet0)
+[[ $lan == *@ff550000 && $(fdtget "$dtb" "$lan" phy-mode) == rmii ]] || bad_dtb 'onboard Ethernet'
+[[ $(fdtget -t x "$dtb" "$lan" tx_delay "$lan" rx_delay) == $'30\n10' ]] || bad_dtb 'GMAC defaults'
+echo 'PASS Linux DTB: 4-bit 25 MHz microSD, eMMC HS200, SDIO high speed and RMII defaults'
+
 [[ -f $root/etc/eaidk-release && ! -L $root/etc/eaidk-release ]]
 cmp "$scratch/expected-release" "$root/etc/eaidk-release"
 [[ -f $root/etc/ssh/sshd_config.d/50-eaidk-310.conf ]]
